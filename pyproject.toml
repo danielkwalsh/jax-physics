@@ -1,0 +1,35 @@
+[project]
+name = "jax-physics"
+version = "0.1.0"
+description = "Studying JAX through physics simulations"
+requires-python = ">=3.12"
+dependencies = [
+    "jax>=0.12",
+    "numpy>=2",
+    "plotly>=7.1.0",
+    "diffrax>=0.7",
+    "equinox>=0.13",
+    "optax>=0.2",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=6",
+    "jupyterlab>=4",
+    "nbformat>=5",
+    "pytest>=8",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
