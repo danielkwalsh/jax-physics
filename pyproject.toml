@@ -7,9 +7,9 @@ dependencies = [
     "jax>=0.12",
     "numpy>=2",
     "plotly>=7.1.0",
-    "diffrax>=0.7",
-    "equinox>=0.13",
-    "optax>=0.2",
+    # "diffrax>=0.7",
+    # "equinox>=0.13",
+    # "optax>=0.2",
 ]
 
 [dependency-groups]
