@@ -45,23 +45,36 @@ interface. Both implement `TrajectorySource` in `frontend/src/backends/`;
 either can be deleted without touching the viewer. Full investigation of the
 options is in [`docs/browser_export_feasibility.md`](../docs/browser_export_feasibility.md).
 
-## How the viewer calls your simulation
+## How the viewer finds your simulation
 
-Nothing reaches into your module except one line, in
-`viewer/backend/adapter.py`:
+There is no discovery or registry. Each model is one hardcoded path plus one
+or two function names:
+
+| Model | File the viewer reads | Functions it calls |
+| --- | --- | --- |
+| oscillator | `src/jax_physics/jax_stuff.py` | `run_simulation`, `update` |
+| sphere | `src/jax_physics/sphere_stuff.py` | `run_sphere_simulation` |
+
+Those paths are `SIM_PATH` in `backend/student_sim.py` and `SPHERE_PATH` in
+`backend/sphere.py`. Rename a file or a function and you get a
+`FileNotFoundError` or an `AttributeError` listing what it found instead —
+never silently wrong output.
+
+Nothing reaches into your oscillator except one line, in `backend/adapter.py`:
 
 ```python
 history = module.run_simulation(module.update, initial_state, times)
 ```
 
-The ONNX export calls the same entry point with the same arguments. Your
+The ONNX export calls the same entry point through the same loader, so the
+browser and Python paths cannot disagree about which code they run. Your
 equations, integrator, and `lax.scan` driver are untouched.
 
-`viewer/backend/student_sim.py` loads `jax_stuff.py` **by file path**, not via
-`import jax_physics`. That is deliberate: the package `__init__` enables x64,
-which would silently change your numerics from float32 to float64, and the
-viewer should show what your script actually produces. It also means the viewer
-keeps working while the package itself is mid-refactor.
+`backend/loader.py` loads your files **by path**, not via `import jax_physics`.
+That is deliberate: the package `__init__` enables x64, which would silently
+change your numerics from float32 to float64, and the viewer should show what
+your script actually produces. It also means the viewer keeps working while the
+package itself is mid-refactor.
 
 ### What crosses the interface
 
@@ -114,19 +127,26 @@ orders components `(x, y, z, w)`.** That conversion lives in exactly one place,
 
 ## What you need to implement for the rotating sphere
 
-`viewer/backend/sphere.py::simulate_sphere` raises `NotImplementedError`. Fill
-it in and the view renders without further changes:
+Write `run_sphere_simulation` in **`src/jax_physics/sphere_stuff.py`** — your
+directory, alongside `jax_stuff.py`. The stub is already there and raises
+`NotImplementedError`. Fill it in and the view renders with no other changes.
 
 ```python
-def simulate_sphere(position0, velocity0, orientation0, angular_velocity0, duration, dt):
-    # returns arrays of length N:
-    #   times (N,)  positions (N,3)  velocities (N,3)
-    #   orientations (N,4) [w,x,y,z] unit  angular_velocities (N,3) body frame
+def run_sphere_simulation(initial_state, times):
+    """initial_state: {"x": (3,), "v": (3,), "q": (4,) [w,x,y,z], "w": (3,) body}
+    returns the same keys with a leading time axis: (N,3) (N,3) (N,4) (N,3)"""
 ```
 
-Today the sphere view offers a **static pose preview** only, clearly labelled.
-No rotational dynamics are implemented or faked. Display-only SLERP is in place
-for when real samples arrive.
+The state is a dict pytree like your oscillator's, so a `lax.scan` driver
+carries over. The adapter takes `N == len(times)` or `N == len(times) - 1`.
+
+One thing to plan for: \(\dot q = \tfrac12 q \otimes [0, \omega_{body}]\) does
+not preserve `|q| = 1` under numerical integration, so renormalise inside your
+integrator. The adapter rejects drift beyond 1e-3 rather than hiding it.
+
+Today the sphere view offers a **static pose preview** only, clearly labelled,
+and `/api/sphere` returns 501. No rotational dynamics are implemented or faked.
+Display-only SLERP is in place for when real samples arrive.
 
 ## Remaining work for a browser-only deployment
 
@@ -157,13 +177,18 @@ reset, interpolation, and quaternion ordering.
 ## Layout
 
 ```
-viewer/
+src/jax_physics/            YOUR physics
+  jax_stuff.py              the oscillator
+  sphere_stuff.py           the sphere (stub, yours to write)
+
+viewer/                     transport and rendering only
   export_model.py          build step: your JAX -> ONNX
   backend/
-    student_sim.py         loads your module (shims its import side effects)
+    loader.py              executes your files by path
+    student_sim.py         where the oscillator lives
     adapter.py             validation + JAX arrays -> plain numbers
+    sphere.py              where the sphere lives, same pattern
     server.py              FastAPI, one request -> one trajectory
-    sphere.py              UNIMPLEMENTED hook, student-owned
   frontend/src/
     contract.ts            shared validation, used by both backends
     playback.ts            the playback clock (no physics)

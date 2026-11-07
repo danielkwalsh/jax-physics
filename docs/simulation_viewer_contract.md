@@ -181,17 +181,43 @@ Three.js `THREE.Quaternion` is `(x, y, z, w)` — a different ordering. The
 conversion lives in exactly one place, `frontend/src/quaternion.ts`, and is unit
 tested. Never pass a physics quaternion straight to Three.js.
 
-Trajectory shape to produce:
+### Where the code lives
+
+The sphere is found exactly the way the oscillator is: one hardcoded path, one
+named function. Physics stays in your directory; transport stays in the
+viewer's.
+
+| | |
+| --- | --- |
+| **You write** | `src/jax_physics/sphere_stuff.py` |
+| **Function** | `run_sphere_simulation(initial_state, times)` |
+| **Viewer calls it from** | `viewer/backend/sphere.py` |
+
+State is a dict pytree, mirroring `jax_stuff.py`:
 
 ```text
-times:              (N,)    s
-positions:          (N, 3)  m
-velocities:         (N, 3)  m/s
-orientations:       (N, 4)  unit quaternion [w,x,y,z]
-angular_velocities: (N, 3)  rad/s, body frame
+{"x": (3,) m,  "v": (3,) m/s,  "q": (4,) unit [w,x,y,z],  "w": (3,) rad/s body}
 ```
 
-The Python hook is `viewer/backend/sphere.py::simulate_sphere`, which raises
-`NotImplementedError`. No synthetic trajectory is generated. The sphere view
-currently offers a **static pose preview** only — it is labelled as such and is
-not a simulation. Display-only SLERP is available for when real samples arrive.
+Return the same four keys with a leading time axis: `x (N,3)`, `v (N,3)`,
+`q (N,4)`, `w (N,3)`. The adapter accepts **either** `N == len(times)` or
+`N == len(times) - 1`, so a `lax.scan` driver like the oscillator's works
+unchanged; it pairs timestamps correctly for both and reports which in
+`meta.includes_initial_state`.
+
+### What the adapter checks
+
+- every array has the right shape, or it raises
+- timestamps strictly increase
+- all values finite
+- `|q| = 1` to within **1e-3** along the whole trajectory
+
+That last one matters: \(\dot q = \tfrac12 q \otimes [0, \omega_{body}]\) does
+not preserve norm under numerical integration, so you must renormalise inside
+your integrator. The adapter **rejects** drift rather than quietly fixing it,
+because silently normalising would hide a real integration problem.
+
+`src/jax_physics/sphere_stuff.py` currently raises `NotImplementedError`, and
+`/api/sphere` answers **501** until it doesn't. No synthetic trajectory is
+generated anywhere. The sphere view offers a **static pose preview** only,
+labelled as such. Display-only SLERP is in place for when real samples arrive.

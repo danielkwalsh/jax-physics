@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from viewer.backend import adapter
+from viewer.backend import adapter, sphere
 
 app = FastAPI(title="jax-physics viewer backend", version="0.1.0")
 
@@ -44,10 +44,26 @@ def oscillator(request: OscillatorRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
+class SphereRequest(BaseModel):
+    position0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    # Unit quaternion [w, x, y, z], body frame -> world frame.
+    orientation0: list[float] = Field(default=[1.0, 0.0, 0.0, 0.0], min_length=4, max_length=4)
+    # Body-frame angular velocity, rad/s.
+    angular_velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    duration: float = Field(default=10.0, gt=0)
+    dt: float = Field(default=0.01, gt=0)
+
+
 @app.post("/api/sphere")
-def sphere() -> dict:
-    # Deliberately unimplemented; see viewer/backend/sphere.py.
-    raise HTTPException(
-        status_code=501,
-        detail="Rigid-sphere dynamics are student-owned and not yet implemented.",
-    )
+def sphere_trajectory(request: SphereRequest) -> dict:
+    """Serves the sphere once src/jax_physics/sphere_stuff.py is implemented.
+
+    Returns 501 until then. No placeholder trajectory is ever produced.
+    """
+    try:
+        return sphere.simulate_sphere(**request.model_dump())
+    except sphere.SphereNotImplemented as error:
+        raise HTTPException(status_code=501, detail=str(error)) from error
+    except adapter.ContractError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error

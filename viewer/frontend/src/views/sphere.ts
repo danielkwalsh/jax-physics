@@ -109,19 +109,51 @@ export class SphereView {
     }
   }
 
-  /** Honest wiring: the endpoint exists and reports that it is unimplemented. */
+  /** Honest wiring: the request is real and will start working the moment
+   *  src/jax_physics/sphere_stuff.py is implemented. Until then the backend
+   *  answers 501 and we say so rather than animating something invented. */
   private async attemptSimulate(): Promise<void> {
     this.setStatus("requesting sphere trajectory…", "busy");
+    const position = this.position.read();
+    const orientation = this.quaternion.read();
     try {
-      const response = await fetch("http://127.0.0.1:8000/api/sphere", { method: "POST" });
+      const response = await fetch("http://127.0.0.1:8000/api/sphere", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          position0: position,
+          velocity0: [0, 0, 0],
+          orientation0: orientation,
+          angular_velocity0: [0, 0, 0],
+          duration: 10,
+          dt: 0.01,
+        }),
+      });
       const body = await response.json().catch(() => ({}));
-      this.setStatus(
-        `not implemented (HTTP ${response.status}): ${body.detail ?? "sphere dynamics are student-owned"}`,
-        "error",
-      );
+
+      if (response.status === 501) {
+        this.setStatus(
+          `not implemented yet — write src/jax_physics/sphere_stuff.py (${body.detail ?? ""})`,
+          "error",
+        );
+        return;
+      }
+      if (!response.ok) {
+        this.setStatus(`backend rejected the request: ${body.detail ?? response.statusText}`, "error");
+        return;
+      }
+
+      this.setTrajectory({
+        times: body.times,
+        positions: body.positions,
+        orientations: body.orientations,
+      });
+      this.showAt(body.times[0]);
+      this.setStatus(`trajectory received — ${body.times.length} samples`, "ok");
     } catch {
       this.setStatus(
-        "not implemented — rigid-sphere dynamics are student-owned (viewer/backend/sphere.py)",
+        "no Python backend running — start it with: uv run --group viewer " +
+          "uvicorn viewer.backend.server:app --port 8000",
         "error",
       );
     }

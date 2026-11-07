@@ -2,61 +2,96 @@
 
 ## Ground rules
 
-- **Do not commit without explicit permission.** Make and edit files freely, but
-  leave changes staged or unstaged for review. The same goes for `git push`,
-  branch creation, rebases, and anything else that rewrites history.
-- Don't add dependencies without asking. This is a learning repo and the
-  dependency list is deliberately short.
+- **Do not commit without explicit permission.** Make and edit files freely,
+  but leave changes for review. Same for `git push`, branch creation, rebases,
+  and anything else that rewrites history.
+- **Do not write or modify physics.** See the ownership split below. This is
+  the most important rule in this file.
+- Don't add dependencies without asking. The list is deliberately short.
 - Don't create documentation files unless asked.
+
+## Ownership split
+
+This is a repo for learning JAX, so the learning has to stay with the human.
+
+**The student owns** everything in `src/jax_physics/`: equations of motion,
+integration schemes, numerical methods, state representations, and the choice
+of what to simulate. Do not write replacement physics, change an integrator,
+add a solver, or quietly correct a result that looks wrong.
+
+**Agents own** `viewer/`: the browser UI, rendering, data transport, the ONNX
+export build step, tests for the boundary between the two, and deployment
+plumbing.
+
+If something in `src/jax_physics/` blocks the viewer, **report it with a
+minimal suggested change and an acceptance test** rather than editing it.
+`docs/simulation_viewer_contract.md` §6 is the running list of such items.
+
+Proposing improvements to a public interface is welcome. Implementing them is
+not.
 
 ## What this project is
 
-A repo for studying JAX, using classical mechanics as the subject matter. The
-organising idea is that equations of motion should be *derived* by autodiff
-from a scalar energy function, never hand-coded. If you add a system, add its
-Lagrangian or Hamiltonian to `src/jax_physics/systems.py` and let
-`mechanics.py` do the rest.
+A 3D harmonic oscillator in `src/jax_physics/jax_stuff.py`, integrated with
+forward Euler driven by `jax.lax.scan`, plus a browser viewer. A rigid-sphere
+model is stubbed in `src/jax_physics/sphere_stuff.py` and not yet written.
 
-Clarity matters more than performance here. Prefer the version that shows what
-JAX is doing.
+Clarity matters more than performance. Prefer the version that shows what JAX
+is doing.
 
 ## Environment
 
 Managed with `uv`. Python 3.13, pinned in `.python-version`.
 
 ```bash
-uv sync                                    # create/update .venv
-uv run pytest                              # run tests
+uv sync                                        # create/update .venv
+uv run src/jax_physics/jax_stuff.py            # run the oscillator
+uv run pytest                                  # boundary tests
 uv run ruff check . && uv run ruff format .
-uv run python examples/phase_portrait.py
+cd viewer/frontend && npm test                 # frontend tests
 ```
 
-Never invoke `python` or `pip` directly; always go through `uv run` / `uv add`.
+Never invoke `python` or `pip` directly; go through `uv run` / `uv add`.
+
+The viewer's optional backend needs `--group viewer`. The ONNX export tooling
+is deliberately not a project dependency — run it with
+`uv run --with jax2onnx --with onnx --with onnxruntime python viewer/export_model.py`.
 
 ## Things that will trip you up
 
-**64-bit mode.** `src/jax_physics/__init__.py` calls
-`jax.config.update("jax_enable_x64", True)` at import time, and
-`tests/conftest.py` repeats it. This must happen before any array is created.
-Don't move or remove it — float32 produces energy drift that swamps the
-physics in long integrations.
+**No physics in the frontend.** The browser receives a finished trajectory of
+plain numbers and plays it back. There is no JavaScript or TypeScript
+implementation of any equation of motion, and a test enforces that. If the
+viewer needs a new quantity, get it from the simulation.
+
+**Rendering must never set the integration step.** Simulation time, integration
+`dt`, animation frame time, and playback time are four separate things. The
+trajectory is computed once, before playback. Interpolation between samples is
+display-only and must never be presented as integration.
+
+**Precision depends on the entry point.** Running `jax_stuff.py` as a script
+gives float32; importing it through the `jax_physics` package gives float64,
+because `__init__` enables x64. The viewer loads student files by path
+specifically to reproduce the script's behaviour. Don't "fix" this by changing
+which one wins — it's the student's call.
 
 **CPU only.** There is no working JAX GPU backend on Apple Silicon. Don't
 suggest `jax-metal` (last released October 2024 against `jaxlib 0.4`) or
 `jax[cuda]` (needs NVIDIA hardware).
 
-**Test tolerances are relative, not absolute.** Energy conservation is checked
-as drift divided by initial energy, so the assertions stay meaningful when
-masses and lengths change. Keep new tolerance checks relative. If a physics
-test fails, work out whether the number is actually wrong before loosening the
-bound — and if you do loosen it, say so explicitly rather than quietly editing
-the threshold.
+**Forward Euler on an oscillator gains energy.** The orbit spiralling outward
+in the viewer is correct behaviour for the student's chosen integrator, not a
+rendering bug. Don't damp it, clamp it, or switch the integrator.
+
+**Adapters report, they don't repair.** If a trajectory has mismatched lengths,
+a bad shape, or a quaternion off the unit sphere, raise with a specific message.
+Never pad, truncate, renormalise, or smooth to make something work.
 
 ## Conventions
 
 - Type annotations use builtin generics and `|`: `list[str]`, `dict[str, int]`,
   `float | None`. Never `List`, `Dict`, or `Optional` from `typing`.
-- Line length 120, enforced by ruff.
-- Keep functions general over the dimension of `q` where it's natural, so the
-  same code runs a one-coordinate and an n-coordinate system.
+- Line length 120, enforced by ruff. TypeScript is strict mode.
 - Comments explain physics or a non-obvious constraint. Don't narrate the code.
+- Quaternions are `[w, x, y, z]` in physics code and `(x, y, z, w)` in Three.js.
+  The conversion lives only in `viewer/frontend/src/quaternion.ts`.

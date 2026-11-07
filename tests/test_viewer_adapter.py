@@ -22,7 +22,7 @@ def module():
 
 def test_importing_the_student_module_is_silent(capfd):
     """The shim must neutralise the import-time print and fig.show()."""
-    student_sim._cached = None
+    student_sim.reset()
     student_sim.load()
     out, _ = capfd.readouterr()
     assert out == "", f"importing the student module leaked stdout: {out[:200]!r}"
@@ -140,9 +140,90 @@ def test_rendering_cannot_influence_the_integration_step():
     assert fine["meta"]["dt"] == 0.001 and len(fine["times"]) == 999
 
 
+def test_the_viewer_finds_physics_only_by_hardcoded_path():
+    """Both models are located the same way: one path, one named function."""
+    assert student_sim.SIM_PATH.name == "jax_stuff.py"
+    assert student_sim.SIM_PATH.parent.name == "jax_physics"
+    assert sphere.SPHERE_PATH.parent == student_sim.SIM_PATH.parent
+    assert sphere.ENTRY_POINT == "run_sphere_simulation"
+
+
+def test_a_renamed_entry_point_fails_loudly(module, monkeypatch):
+    monkeypatch.delattr(module, "run_simulation")
+    with pytest.raises(AttributeError, match="run_simulation"):
+        student_sim._oscillator.entry_point("run_simulation")
+
+
+# --- sphere scaffold -------------------------------------------------------
+
+
 def test_sphere_dynamics_are_not_implemented():
-    with pytest.raises(NotImplementedError, match="student-owned"):
-        sphere.simulate_sphere(np.zeros(3), np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), 1.0, 0.01)
+    """The stub must refuse, not return a synthetic trajectory."""
+    with pytest.raises(sphere.SphereNotImplemented):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
+    assert sphere.is_implemented() is False
+
+
+def test_sphere_stub_lives_in_the_student_directory():
+    assert sphere.SPHERE_PATH.exists(), "the student's stub file should be present"
+    source = sphere.SPHERE_PATH.read_text()
+    assert "NotImplementedError" in source
+    for banned in ("jnp.sin", "jnp.cos", "cross(", "@ inertia"):
+        assert banned not in source, f"stub should contain no dynamics, found {banned}"
+
+
+class _FakeSphereModule:
+    """Stands in for the student's module so the adapter can be tested."""
+
+    def __init__(self, result):
+        self.result = result
+        self.exists = True
+
+    def entry_point(self, name):
+        assert name == sphere.ENTRY_POINT
+        return lambda initial_state, times: self.result
+
+
+def _sphere_history(rows, quaternion=None):
+    quaternion = quaternion if quaternion is not None else np.tile([1.0, 0, 0, 0], (rows, 1))
+    return {
+        "x": np.zeros((rows, 3)),
+        "v": np.zeros((rows, 3)),
+        "q": quaternion,
+        "w": np.zeros((rows, 3)),
+    }
+
+
+@pytest.mark.parametrize(("rows", "includes_initial"), [(100, True), (99, False)])
+def test_sphere_accepts_both_trajectory_length_conventions(monkeypatch, rows, includes_initial):
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(_sphere_history(rows)))
+    result = sphere.simulate_sphere(duration=1.0, dt=0.01)
+
+    assert len(result["times"]) == rows
+    assert np.array(result["orientations"]).shape == (rows, 4)
+    assert result["meta"]["includes_initial_state"] is includes_initial
+    assert result["meta"]["quaternion_order"] == "wxyz"
+    assert result["meta"]["angular_velocity_frame"] == "body"
+
+
+def test_sphere_rejects_a_wrong_shape(monkeypatch):
+    bad = _sphere_history(99)
+    bad["q"] = np.zeros((99, 3))
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(bad))
+    with pytest.raises(adapter.ContractError, match="q has shape"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
+
+
+def test_sphere_rejects_quaternion_drift_instead_of_renormalising(monkeypatch):
+    drifting = np.tile([1.02, 0.0, 0.0, 0.0], (99, 1))
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(_sphere_history(99, drifting)))
+    with pytest.raises(adapter.ContractError, match="unit sphere"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
+
+
+def test_sphere_rejects_a_non_unit_initial_orientation():
+    with pytest.raises(adapter.ContractError, match="unit quaternion"):
+        sphere.simulate_sphere(orientation0=[1.0, 1.0, 0.0, 0.0], duration=1.0, dt=0.01)
 
 
 def test_no_javascript_physics_model_exists():
