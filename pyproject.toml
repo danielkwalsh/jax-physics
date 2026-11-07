@@ -20,6 +20,11 @@ dev = [
     "pytest>=8",
     "ruff>=0.9",
 ]
+# Only needed to run the browser viewer's local backend, not the physics.
+viewer = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -33,3 +38,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

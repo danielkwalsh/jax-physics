@@ -1,0 +1,183 @@
+"""Tests for the simulation/viewer boundary.
+
+These assert that the viewer shows the student's real JAX output, unaltered.
+They deliberately do not test the physics itself — that is student-owned.
+"""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from viewer.backend import adapter, sphere, student_sim
+
+REPO = Path(__file__).resolve().parents[1]
+FRONTEND_SRC = REPO / "viewer" / "frontend" / "src"
+
+
+@pytest.fixture(scope="module")
+def module():
+    return student_sim.load()
+
+
+def test_importing_the_student_module_is_silent(capfd):
+    """The shim must neutralise the import-time print and fig.show()."""
+    student_sim._cached = None
+    student_sim.load()
+    out, _ = capfd.readouterr()
+    assert out == "", f"importing the student module leaked stdout: {out[:200]!r}"
+
+
+def test_the_real_jax_simulator_is_invoked(module, monkeypatch):
+    calls = []
+    original = module.run_simulation
+
+    def spy(update, initial_state, times):
+        calls.append((initial_state, times))
+        return original(update, initial_state, times)
+
+    monkeypatch.setattr(module, "run_simulation", spy)
+    adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], duration=1.0, dt=0.01)
+
+    assert len(calls) == 1, "adapter must call the student's run_simulation exactly once"
+
+
+def test_initial_conditions_reach_the_simulator(module, monkeypatch):
+    seen = {}
+    original = module.run_simulation
+    monkeypatch.setattr(
+        module,
+        "run_simulation",
+        lambda u, s, t: (seen.update(x=np.asarray(s["x"]), v=np.asarray(s["v"]), n=len(t)), original(u, s, t))[1],
+    )
+    adapter.simulate_oscillator([0.3, -0.7, 2.0], [1.5, 0.0, -0.2], duration=2.0, dt=0.01)
+
+    assert seen["x"].tolist() == pytest.approx([0.3, -0.7, 2.0])
+    assert seen["v"].tolist() == pytest.approx([1.5, 0.0, -0.2])
+    assert seen["n"] == 200
+
+
+def test_initial_conditions_actually_change_the_output():
+    a = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0, 0.01)
+    b = adapter.simulate_oscillator([2.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0, 0.01)
+    assert not np.allclose(a["positions"], b["positions"]), "controls must affect the simulation"
+    # Linear system: doubling x0 doubles the response.
+    assert np.allclose(np.array(b["positions"]), 2 * np.array(a["positions"]), rtol=1e-5)
+
+
+def test_all_three_spatial_components_are_live():
+    result = adapter.simulate_oscillator([1.0, 0.5, -0.25], [0.0, 0.3, 0.0], 10.0, 0.01)
+    amplitude = np.abs(np.array(result["positions"])).max(axis=0)
+    assert (amplitude > 0.2).all(), f"expected motion on all 3 axes, got {amplitude}"
+
+
+def test_shapes_and_lengths_are_consistent():
+    result = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01)
+    n = len(result["times"])
+    assert n == 999, "arange(0,10,0.01) gives 1000 times; scan emits 999 states"
+    assert np.array(result["positions"]).shape == (n, 3)
+    assert np.array(result["velocities"]).shape == (n, 3)
+
+
+def test_times_are_monotonic_and_offset_by_one_step():
+    """Contract §4: state i belongs to times[i+1]; t0 is absent and declared."""
+    result = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.01)
+    times = np.array(result["times"])
+    assert (np.diff(times) > 0).all()
+    assert times[0] == pytest.approx(0.01, abs=1e-6), "first sample is one dt in, not t=0"
+    assert result["meta"]["includes_initial_state"] is False
+
+
+def test_adapter_does_not_alter_the_trajectory(module):
+    """The strongest guarantee: transported values equal a direct JAX call."""
+    import jax.numpy as jnp
+
+    x0, v0 = [1.0, 0.5, -0.25], [0.0, 0.3, 0.0]
+    times = adapter.build_times(10.0, 0.01)
+    direct = module.run_simulation(
+        module.update, {"x": jnp.asarray(x0, jnp.float32), "v": jnp.asarray(v0, jnp.float32)}, times
+    )
+
+    result = adapter.simulate_oscillator(x0, v0, 10.0, 0.01)
+    assert np.array_equal(np.array(result["positions"]), np.asarray(direct["x"], dtype=np.float64))
+    assert np.array_equal(np.array(result["velocities"]), np.asarray(direct["v"], dtype=np.float64))
+
+
+@pytest.mark.parametrize(
+    ("x0", "v0", "duration", "dt"),
+    [
+        ([1.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01),  # wrong dimension
+        ([float("nan"), 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01),  # non-finite
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], -1.0, 0.01),  # negative duration
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.0),  # zero dt
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.01, 1.0),  # dt larger than duration
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 1e-7),  # step count explodes
+    ],
+)
+def test_invalid_input_raises_rather_than_being_silently_fixed(x0, v0, duration, dt):
+    with pytest.raises(adapter.ContractError):
+        adapter.simulate_oscillator(x0, v0, duration, dt)
+
+
+def test_inconsistent_simulator_output_is_reported(module, monkeypatch):
+    import jax.numpy as jnp
+
+    monkeypatch.setattr(module, "run_simulation", lambda u, s, t: {"x": jnp.zeros((5, 3)), "v": jnp.zeros((5, 3))})
+    with pytest.raises(adapter.ContractError, match="does not match expected"):
+        adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01)
+
+
+def test_rendering_cannot_influence_the_integration_step():
+    """dt comes only from the request; nothing frame-related is an input."""
+    import inspect
+
+    signature = inspect.signature(adapter.simulate_oscillator)
+    assert set(signature.parameters) == {"x0", "v0", "duration", "dt"}
+
+    coarse = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.01)
+    fine = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.001)
+    assert coarse["meta"]["dt"] == 0.01 and len(coarse["times"]) == 99
+    assert fine["meta"]["dt"] == 0.001 and len(fine["times"]) == 999
+
+
+def test_sphere_dynamics_are_not_implemented():
+    with pytest.raises(NotImplementedError, match="student-owned"):
+        sphere.simulate_sphere(np.zeros(3), np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), 1.0, 0.01)
+
+
+def test_no_javascript_physics_model_exists():
+    """The frontend must marshal data, never compute forces."""
+    banned = ("spring", "spring_constant", "massdynamics", "eulerstep", "integrate(")
+    offenders = []
+    for path in FRONTEND_SRC.rglob("*.ts"):
+        lowered = path.read_text().lower()
+        for term in banned:
+            if term in lowered:
+                offenders.append(f"{path.relative_to(REPO)}: {term}")
+    assert not offenders, f"frontend appears to reimplement physics: {offenders}"
+
+
+@pytest.mark.skipif(
+    not (REPO / "viewer/frontend/public/models/oscillator.onnx").exists(),
+    reason="run viewer/export_model.py to build the browser artifact",
+)
+def test_exported_model_matches_the_jax_simulator(module):
+    """The browser path must agree with local JAX to the documented tolerance."""
+    ort = pytest.importorskip("onnxruntime")
+    import jax.numpy as jnp
+
+    session = ort.InferenceSession(
+        str(REPO / "viewer/frontend/public/models/oscillator.onnx"),
+        providers=["CPUExecutionProvider"],
+    )
+    names = [i.name for i in session.get_inputs()]
+    x0 = np.array([1.0, 0.5, -0.25], np.float32)
+    v0 = np.array([0.0, 0.3, 0.0], np.float32)
+    times = adapter.build_times(10.0, 0.01)
+
+    got = session.run(None, dict(zip(names, [x0, v0, times], strict=True)))
+    want = module.run_simulation(module.update, {"x": jnp.asarray(x0), "v": jnp.asarray(v0)}, times)
+
+    # Output order, not output names: loop_out_1 is positions. Pinned here.
+    assert np.abs(got[0] - np.asarray(want["x"])).max() < 1e-6
+    assert np.abs(got[1] - np.asarray(want["v"])).max() < 1e-6

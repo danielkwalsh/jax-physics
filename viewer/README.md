@@ -1,0 +1,173 @@
+# Oscillator viewer
+
+A browser visualisation driven by the real simulation in
+`src/jax_physics/jax_stuff.py`. The viewer contains **no physics**: it asks for
+a trajectory, gets back plain numbers, and plays them.
+
+You do not need to know anything about frontend architecture to run this.
+
+---
+
+## Run it
+
+Two commands. The first is a one-time build step; repeat it whenever you change
+`jax_stuff.py`.
+
+```bash
+# 1. compile your JAX oscillator to a 4.8 KiB artifact the browser can execute
+uv run --with jax2onnx --with onnx --with onnxruntime python viewer/export_model.py
+
+# 2. start the viewer
+cd viewer/frontend && npm install && npm run dev
+```
+
+Open <http://localhost:5173>. Press **Start**.
+
+### Optional: the live-Python backend
+
+Lets the viewer call your code directly, with no export step, so edits to
+`jax_stuff.py` show up on reload.
+
+```bash
+uv run --group viewer uvicorn viewer.backend.server:app --port 8000 --reload
+```
+
+Then pick *Local Python (live JAX)* from the **backend** dropdown.
+
+## Which execution path is used?
+
+**Browser-native by default.** Your `run_simulation` is exported to ONNX and
+executed in WebAssembly — 999 integration steps in about 27 ms, agreeing with
+local JAX to 3.6e-7. No Python runs at render time.
+
+The local-Python backend is an equal-status alternative behind the same
+interface. Both implement `TrajectorySource` in `frontend/src/backends/`;
+either can be deleted without touching the viewer. Full investigation of the
+options is in [`docs/browser_export_feasibility.md`](../docs/browser_export_feasibility.md).
+
+## How the viewer calls your simulation
+
+Nothing reaches into your module except one line, in
+`viewer/backend/adapter.py`:
+
+```python
+history = module.run_simulation(module.update, initial_state, times)
+```
+
+The ONNX export calls the same entry point with the same arguments. Your
+equations, integrator, and `lax.scan` driver are untouched.
+
+`viewer/backend/student_sim.py` loads `jax_stuff.py` **by file path**, not via
+`import jax_physics`. That is deliberate: the package `__init__` enables x64,
+which would silently change your numerics from float32 to float64, and the
+viewer should show what your script actually produces. It also means the viewer
+keeps working while the package itself is mid-refactor.
+
+### What crosses the interface
+
+In:
+
+| | type | unit |
+| --- | --- | --- |
+| `x0` | 3 floats | m |
+| `v0` | 3 floats | m/s |
+| `duration` | float | s |
+| `dt` | float | s |
+
+`k` and `m` are **not** exposed, because they are module globals and cannot be
+supplied without changing your code. They are absent from the UI rather than
+present and inert.
+
+Out: `times (N,)`, `positions (N,3)`, `velocities (N,3)`, plus metadata.
+Plain JSON numbers; no Python or JAX objects.
+
+Full specification: [`docs/simulation_viewer_contract.md`](../docs/simulation_viewer_contract.md).
+
+## Simulation time vs rendering time
+
+These never touch:
+
+- **Simulation time** and **integration `dt`** belong to your JAX code and are
+  fixed inside the returned trajectory.
+- **Animation frame time** is whatever the browser gives us, 30 or 60 or 144 Hz.
+- **Playback time** advances by `wallClockDelta × speed` and is used to *look
+  up* a position in the finished trajectory.
+
+The trajectory is computed once, before playback starts. Pause and resume never
+re-run the integration. A test asserts that 30, 60 and 120 fps reach identical
+simulation times after the same wall-clock second.
+
+The viewer linearly interpolates between stored samples so motion looks smooth
+between frames. That is display-only: the result is never stored or fed back,
+and it is not an integration method.
+
+## Coordinates and quaternions
+
+Right-handed world frame, **+x right, +y up, +z toward you**; metres, m/s,
+radians, seconds. Three.js uses the same convention, so positions pass through
+unchanged — only a camera framing scale is applied.
+
+For the sphere, quaternions are `[w, x, y, z]`, unit norm, active rotation from
+body frame to world frame, with angular velocity in the body frame. **Three.js
+orders components `(x, y, z, w)`.** That conversion lives in exactly one place,
+`frontend/src/quaternion.ts`, and is unit tested.
+
+## What you need to implement for the rotating sphere
+
+`viewer/backend/sphere.py::simulate_sphere` raises `NotImplementedError`. Fill
+it in and the view renders without further changes:
+
+```python
+def simulate_sphere(position0, velocity0, orientation0, angular_velocity0, duration, dt):
+    # returns arrays of length N:
+    #   times (N,)  positions (N,3)  velocities (N,3)
+    #   orientations (N,4) [w,x,y,z] unit  angular_velocities (N,3) body frame
+```
+
+Today the sphere view offers a **static pose preview** only, clearly labelled.
+No rotational dynamics are implemented or faked. Display-only SLERP is in place
+for when real samples arrive.
+
+## Remaining work for a browser-only deployment
+
+Mostly done — one symbolic-shape artifact already serves every initial
+condition, duration, and timestep without re-export, so `npm run build` plus any
+static host would work today. What is left:
+
+1. **Re-export is manual.** Changing `jax_stuff.py` needs `export_model.py` run
+   again. The UI shows the artifact's build timestamp so staleness is visible.
+   A file-watcher or pre-commit hook would close this.
+2. **`k` and `m` are baked in** as constants until they become arguments.
+3. **float32 only.** Fine today, but float64 would need a different runtime.
+4. **The 14.8 MB WASM runtime** dominates the bundle (3.9 MB gzipped). Fine
+   locally; worth a CDN or a trimmed build for real hosting.
+
+## Tests
+
+```bash
+uv run pytest                              # boundary tests (18)
+cd viewer/frontend && npm test             # playback, quaternion, contract (50)
+```
+
+Python tests check that your real simulator is invoked, that initial conditions
+reach it, that the adapter does not alter values, and that the exported ONNX
+model matches JAX. Frontend tests cover frame-rate independence, pause/resume/
+reset, interpolation, and quaternion ordering.
+
+## Layout
+
+```
+viewer/
+  export_model.py          build step: your JAX -> ONNX
+  backend/
+    student_sim.py         loads your module (shims its import side effects)
+    adapter.py             validation + JAX arrays -> plain numbers
+    server.py              FastAPI, one request -> one trajectory
+    sphere.py              UNIMPLEMENTED hook, student-owned
+  frontend/src/
+    contract.ts            shared validation, used by both backends
+    playback.ts            the playback clock (no physics)
+    quaternion.ts          [w,x,y,z] <-> Three.js (x,y,z,w)
+    backends/{onnx,http}.ts
+    views/{oscillator,sphere}.ts
+```

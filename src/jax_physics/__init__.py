@@ -15,19 +15,11 @@ from jax_physics.mechanics import (  # noqa: E402
     lagrangian_field,
     solve,
 )
-from jax_physics.systems import (  # noqa: E402
-    double_pendulum_lagrangian,
-    pendulum_hamiltonian,
-    pendulum_lagrangian,
-)
 
 __all__ = [
-    "double_pendulum_lagrangian",
     "hamiltonian_energy",
     "hamiltonian_field",
     "lagrangian_energy",
     "lagrangian_field",
-    "pendulum_hamiltonian",
-    "pendulum_lagrangian",
     "solve",
 ]
