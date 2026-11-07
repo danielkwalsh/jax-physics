@@ -22,7 +22,9 @@ QUATERNION_TOLERANCE = 1e-3
 
 _sphere = StudentModule(SPHERE_PATH, "student_sphere")
 
-STATE_SHAPES = {"x": 3, "v": 3, "q": 4, "w": 3}
+#: Keys the student's run_sphere_simulation takes and returns. "omega" rather
+#: than "w" so it cannot be confused with the quaternion's scalar component.
+STATE_SHAPES = {"x": 3, "v": 3, "q": 4, "omega": 3}
 
 
 class SphereNotImplemented(RuntimeError):
@@ -73,7 +75,9 @@ def simulate_sphere(
     x0 = _validate_initial("position0", position0 if position0 is not None else [0, 0, 0], 3)
     v0 = _validate_initial("velocity0", velocity0 if velocity0 is not None else [0, 0, 0], 3)
     q0 = _validate_initial("orientation0", orientation0 if orientation0 is not None else [1, 0, 0, 0], 4)
-    w0 = _validate_initial("angular_velocity0", angular_velocity0 if angular_velocity0 is not None else [0, 0, 0], 3)
+    omega0 = _validate_initial(
+        "angular_velocity0", angular_velocity0 if angular_velocity0 is not None else [0, 0, 0], 3
+    )
 
     norm = float(np.linalg.norm(q0))
     if abs(norm - 1.0) > 1e-6:
@@ -91,7 +95,7 @@ def simulate_sphere(
         "x": jnp.asarray(x0),
         "v": jnp.asarray(v0),
         "q": jnp.asarray(q0),
-        "w": jnp.asarray(w0),
+        "omega": jnp.asarray(omega0),
     }
 
     try:
@@ -145,7 +149,7 @@ def _to_contract(history, times: np.ndarray, dt: float, duration: float) -> dict
         "positions": arrays["x"].tolist(),
         "velocities": arrays["v"].tolist(),
         "orientations": arrays["q"].tolist(),
-        "angular_velocities": arrays["w"].tolist(),
+        "angular_velocities": arrays["omega"].tolist(),
         "meta": {
             "dt": float(dt),
             "duration": float(duration),

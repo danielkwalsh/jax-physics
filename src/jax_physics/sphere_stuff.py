@@ -4,10 +4,12 @@
 
 # State is a dict pytree, the same shape of thing as jax_stuff.py:
 #
-#   {"x": (3,),   position, metres
-#    "v": (3,),   velocity, metres/second
-#    "q": (4,),   orientation, unit quaternion [w, x, y, z], body -> world
-#    "w": (3,)}   angular velocity, radians/second, in the BODY frame
+#   {"x":     (3,),   position, metres
+#    "v":     (3,),   velocity, metres/second
+#    "q":     (4,),   orientation, unit quaternion [w, x, y, z], body -> world
+#    "omega": (3,)}   angular velocity, radians/second, in the BODY frame
+#
+# ("omega" rather than "w" so it can't be confused with q's scalar component.)
 #
 # Conventions the viewer assumes (docs/simulation_viewer_contract.md §7):
 #   - world frame right-handed, +x right, +y up, +z toward the viewer
@@ -28,12 +30,12 @@ def run_sphere_simulation(initial_state, times):
     """Integrate the sphere from initial_state over times.
 
     Args:
-        initial_state: dict with keys "x", "v", "q", "w" as described above.
+        initial_state: dict with keys "x", "v", "q", "omega" as described above.
         times: (N,) array of sample times in seconds, strictly increasing.
 
     Returns:
         A dict with the same four keys, each array carrying a leading time
-        axis: x (N,3), v (N,3), q (N,4), w (N,3).
+        axis: x (N,3), v (N,3), q (N,4), omega (N,3).
 
         If you drive this with jax.lax.scan the way jax_stuff.py does, you will
         get N-1 rows and the initial state will be missing. That is fine — the

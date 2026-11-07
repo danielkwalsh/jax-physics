@@ -133,7 +133,7 @@ directory, alongside `jax_stuff.py`. The stub is already there and raises
 
 ```python
 def run_sphere_simulation(initial_state, times):
-    """initial_state: {"x": (3,), "v": (3,), "q": (4,) [w,x,y,z], "w": (3,) body}
+    """initial_state: {"x": (3,), "v": (3,), "q": (4,) [w,x,y,z], "omega": (3,) body}
     returns the same keys with a leading time axis: (N,3) (N,3) (N,4) (N,3)"""
 ```
 

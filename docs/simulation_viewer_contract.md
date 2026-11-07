@@ -196,11 +196,15 @@ viewer's.
 State is a dict pytree, mirroring `jax_stuff.py`:
 
 ```text
-{"x": (3,) m,  "v": (3,) m/s,  "q": (4,) unit [w,x,y,z],  "w": (3,) rad/s body}
+{"x":     (3,) m,                  "v":     (3,) m/s,
+ "q":     (4,) unit [w, x, y, z],  "omega": (3,) rad/s, body frame}
 ```
 
+The angular velocity key is `omega`, not `w`, so that it cannot be confused
+with the quaternion's scalar component.
+
 Return the same four keys with a leading time axis: `x (N,3)`, `v (N,3)`,
-`q (N,4)`, `w (N,3)`. The adapter accepts **either** `N == len(times)` or
+`q (N,4)`, `omega (N,3)`. The adapter accepts **either** `N == len(times)` or
 `N == len(times) - 1`, so a `lax.scan` driver like the oscillator's works
 unchanged; it pairs timestamps correctly for both and reports which in
 `meta.includes_initial_state`.

@@ -190,7 +190,7 @@ def _sphere_history(rows, quaternion=None):
         "x": np.zeros((rows, 3)),
         "v": np.zeros((rows, 3)),
         "q": quaternion,
-        "w": np.zeros((rows, 3)),
+        "omega": np.zeros((rows, 3)),
     }
 
 
