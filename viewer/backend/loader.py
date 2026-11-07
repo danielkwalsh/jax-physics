@@ -36,12 +36,19 @@ def quiet_import():
 
 
 class StudentModule:
-    """A lazily loaded, cached handle on one of the student's files."""
+    """A lazily loaded handle on one of the student's files.
+
+    The module is cached, but the cache is keyed on the file's modification
+    time: editing the file on disk is enough to make the next call re-execute
+    it. Without that, a long-running server keeps serving the version it first
+    imported, and edits appear to have no effect.
+    """
 
     def __init__(self, path: Path, name: str) -> None:
         self.path = path
         self.name = name
         self._module: ModuleType | None = None
+        self._mtime: float | None = None
 
     @property
     def exists(self) -> bool:
@@ -50,9 +57,11 @@ class StudentModule:
     def reset(self) -> None:
         """Drop the cache so the next load() re-executes the file."""
         self._module = None
+        self._mtime = None
 
     def load(self) -> ModuleType:
-        if self._module is not None:
+        mtime = self.path.stat().st_mtime if self.path.exists() else None
+        if self._module is not None and mtime == self._mtime:
             return self._module
 
         if not self.path.exists():
@@ -67,6 +76,7 @@ class StudentModule:
             spec.loader.exec_module(module)
 
         self._module = module
+        self._mtime = mtime
         return module
 
     def entry_point(self, function_name: str):

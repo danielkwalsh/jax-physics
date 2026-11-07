@@ -38,7 +38,7 @@ export class SphereView {
     this.panel.append(
       el("h2", {}, ["Rigid sphere"]),
       el("p", { class: "warn" }, [
-        "Scaffold. The dynamics are yours to implement — see viewer/backend/sphere.py.",
+        "Scaffold. The dynamics are yours to implement — see src/jax_physics/sphere_stuff.py.",
       ]),
       el("h3", {}, ["Pose preview"]),
       el("p", { class: "hint" }, [
@@ -150,10 +150,18 @@ export class SphereView {
       });
       this.showAt(body.times[0]);
       this.setStatus(`trajectory received — ${body.times.length} samples`, "ok");
-    } catch {
+    } catch (error) {
+      // A rejected fetch cannot tell "server is down" apart from "server
+      // replied but the browser blocked it". Ask /api/health before blaming
+      // the former, otherwise this reports the wrong cause.
+      const reachable = await fetch("http://127.0.0.1:8000/api/health")
+        .then((r) => r.ok)
+        .catch(() => false);
       this.setStatus(
-        "no Python backend running — start it with: uv run --group viewer " +
-          "uvicorn viewer.backend.server:app --port 8000",
+        reachable
+          ? `backend is up but the request failed — check its terminal for a traceback (${error})`
+          : "no Python backend running — start it with: uv run --group viewer " +
+              "uvicorn viewer.backend.server:app --port 8000",
         "error",
       );
     }

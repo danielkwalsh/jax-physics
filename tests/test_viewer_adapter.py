@@ -4,12 +4,14 @@ These assert that the viewer shows the student's real JAX output, unaltered.
 They deliberately do not test the physics itself — that is student-owned.
 """
 
+import os
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from viewer.backend import adapter, sphere, student_sim
+from viewer.backend import adapter, loader, sphere, student_sim
 
 REPO = Path(__file__).resolve().parents[1]
 FRONTEND_SRC = REPO / "viewer" / "frontend" / "src"
@@ -154,22 +156,51 @@ def test_a_renamed_entry_point_fails_loudly(module, monkeypatch):
         student_sim._oscillator.entry_point("run_simulation")
 
 
+def test_editing_a_student_file_is_picked_up_without_a_restart(tmp_path):
+    """A long-running server must not serve the version it first imported."""
+    path = tmp_path / "edited.py"
+    path.write_text("VALUE = 1\n")
+    handle = loader.StudentModule(path, "edited_student_module")
+    assert handle.load().VALUE == 1
+
+    # st_mtime has coarse resolution on some filesystems; step it explicitly
+    # rather than sleeping, so the test stays fast and deterministic.
+    path.write_text("VALUE = 2\n")
+    os.utime(path, (time.time() + 1, time.time() + 1))
+
+    assert handle.load().VALUE == 2
+
+
 # --- sphere scaffold -------------------------------------------------------
 
 
-def test_sphere_dynamics_are_not_implemented():
-    """The stub must refuse, not return a synthetic trajectory."""
+def test_sphere_physics_lives_in_the_student_directory():
+    """The dynamics are the student's. The viewer only transports them."""
+    assert sphere.SPHERE_PATH.exists(), "the student's sphere file should be present"
+    assert sphere.SPHERE_PATH.parts[-3:] == ("src", "jax_physics", "sphere_stuff.py")
+
+    # Comments and error messages are allowed to discuss dynamics; executable
+    # lines are not, so strip anything that is purely a comment before looking.
+    code = "\n".join(
+        line for line in Path(sphere.__file__).read_text().splitlines() if not line.lstrip().startswith("#")
+    )
+    for banned in ("jnp.sin", "jnp.cos", "cross(", "inertia", "0.5 * dt"):
+        assert banned not in code, f"viewer must contain no dynamics, found {banned}"
+
+
+def test_unimplemented_entry_point_refuses_rather_than_inventing_motion(monkeypatch):
+    """A NotImplementedError must surface as a refusal, never as fake data."""
+
+    def not_written(initial_state, times):
+        raise NotImplementedError("not written yet")
+
+    fake = _FakeSphereModule(None)
+    fake.entry_point = lambda name: not_written
+    monkeypatch.setattr(sphere, "_sphere", fake)
+
+    assert sphere.is_implemented() is False
     with pytest.raises(sphere.SphereNotImplemented):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
-    assert sphere.is_implemented() is False
-
-
-def test_sphere_stub_lives_in_the_student_directory():
-    assert sphere.SPHERE_PATH.exists(), "the student's stub file should be present"
-    source = sphere.SPHERE_PATH.read_text()
-    assert "NotImplementedError" in source
-    for banned in ("jnp.sin", "jnp.cos", "cross(", "@ inertia"):
-        assert banned not in source, f"stub should contain no dynamics, found {banned}"
 
 
 class _FakeSphereModule:

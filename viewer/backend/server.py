@@ -7,11 +7,15 @@ can never influence the integration timestep.
     uv run --group viewer uvicorn viewer.backend.server:app --port 8000 --reload
 """
 
+import logging
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from viewer.backend import adapter, sphere
+
+log = logging.getLogger(__name__)
 
 app = FastAPI(title="jax-physics viewer backend", version="0.1.0")
 
@@ -22,6 +26,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _student_error(error: Exception) -> HTTPException:
+    """Turn a crash inside the student's own code into a reportable response.
+
+    This must be an HTTPException rather than a bare raise. CORSMiddleware sits
+    *inside* Starlette's ServerErrorMiddleware, so an exception that escapes the
+    route is turned into a 500 that carries no Access-Control-Allow-Origin
+    header. The browser then blocks it and `fetch` rejects with an opaque
+    network error, which looks identical to the backend being down. Raising
+    HTTPException keeps the response inside CORS, so the real message arrives.
+    """
+    log.exception("simulation raised")
+    return HTTPException(status_code=500, detail=f"{type(error).__name__} inside your simulation: {error}")
 
 
 class OscillatorRequest(BaseModel):
@@ -42,6 +60,8 @@ def oscillator(request: OscillatorRequest) -> dict:
         return adapter.simulate_oscillator(x0=request.x0, v0=request.v0, duration=request.duration, dt=request.dt)
     except adapter.ContractError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception as error:
+        raise _student_error(error) from error
 
 
 class SphereRequest(BaseModel):
@@ -67,3 +87,5 @@ def sphere_trajectory(request: SphereRequest) -> dict:
         raise HTTPException(status_code=501, detail=str(error)) from error
     except adapter.ContractError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception as error:
+        raise _student_error(error) from error

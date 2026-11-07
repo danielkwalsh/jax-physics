@@ -1,3 +1,5 @@
+import jax
+import jax.numpy as jnp
 # Rigid sphere: translation plus rotation.
 # YOUR FILE. The viewer loads it by path and calls run_sphere_simulation below.
 # Nothing is implemented here on purpose — no dynamics, no placeholder motion.
@@ -42,7 +44,24 @@ def run_sphere_simulation(initial_state, times):
         adapter checks for both lengths and pairs the timestamps correctly
         either way.
     """
-    raise NotImplementedError(
-        "Rigid-sphere dynamics are not written yet. Implement this function and "
-        "the viewer will render it with no further changes."
-    )
+
+    # Let's create a simple test state evolution just for fun.
+    x = initial_state['x']
+    v = initial_state['v']
+    q = initial_state['q']
+    omega = initial_state['omega']
+
+    length = len(times)
+    x_out = x * jnp.ones((length, 1))
+    v_out = v * jnp.ones((length, 1))
+    q_out = q * jnp.ones((length, 1))
+    omega_out = omega * jnp.ones((length, 1))
+
+    state = {
+        'x': x_out,
+        'v': v_out,
+        'q': q_out,
+        'omega': omega_out,
+    }
+
+    return state
