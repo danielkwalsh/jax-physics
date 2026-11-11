@@ -136,6 +136,7 @@ with no changes needed on this side.
 def make_initial_state(position, velocity, orientation, angular_velocity):
     """Four plain list[float], already validated. Returns your state dataclass."""
 
+
 def run_sphere_simulation(initial_state, times):
     """Returns the same dataclass with a leading time axis on every field:
     x (N,3), v (N,3), q (N,4), omega (N,3)"""

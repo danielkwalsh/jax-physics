@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+import dataclasses
 import jax
 import jax.numpy as jnp
 # Rigid sphere: translation plus rotation.
@@ -35,6 +37,24 @@ import jax.numpy as jnp
 #     coupling, making ω_body constant, and d(R ω_body)/dt = R (ω_body × ω_body)
 #     = 0 carries that straight over to the lab frame.
 
+# Create the state class for the simulation:
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class SphereState:
+    x: jax.Array
+    v: jax.Array
+    q: jax.Array
+    omega: jax.Array
+
+    @classmethod
+    def from_components(cls, position, velocity, orientation, angular_velocity):
+        return cls(x=jnp.array(position), q=jnp.array(orientation), v=jnp.array(velocity), omega=jnp.array(angular_velocity))
+
+    def normalized(self):
+        q_normalized = self.q / jnp.linalg.norm(self.q)
+        return dataclasses.replace(self, q=q_normalized)
+
 
 def q_mult(a, b):
     a0, av = a[0], a[1:]
@@ -48,19 +68,12 @@ def quat_dot_from_omega(quat, omega):
     return 0.5*q_mult(jnp.concatenate([jnp.zeros((1,)), omega], axis=0), quat)
 
 def state_derivative(state, time):
-    state_prime = {
-        'x': state['v'],
-        'v': 0.0,
-        'q': quat_dot_from_omega(state['q'], state['omega']),
-        'omega': 0.0
-    }
-    return state_prime
+    return SphereState(x=state.v, v=0.0, q=quat_dot_from_omega(state.q, state.omega), omega=0.0)
 
 def sphere_step(state, time, next_time):
     dt = next_time - time
     next_state = jax.tree.map(lambda s, ds: s + ds*dt, state, state_derivative(state, time))
-    next_state['q'] = next_state['q'] / jnp.linalg.norm(next_state['q'])
-    return next_state
+    return next_state.normalized()
 
 def run_sphere_simulation(initial_state, times):
     """Integrate the sphere from initial_state over times.

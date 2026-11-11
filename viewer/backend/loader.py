@@ -80,12 +80,25 @@ class StudentModule:
         return module
 
     def entry_point(self, function_name: str):
-        """Fetch a required function, failing loudly if it was renamed."""
+        """Fetch a required function, failing loudly if it was renamed.
+
+        Accepts a dotted path, so an alternative constructor on a class
+        (`SphereState.from_components`) is as reachable as a module-level
+        function. Each segment is resolved with getattr, and the error names
+        the segment that failed rather than the whole path.
+        """
         module = self.load()
-        function = getattr(module, function_name, None)
-        if function is None or not callable(function):
-            raise AttributeError(
-                f"{self.path.name} must define a callable `{function_name}`; "
-                f"found {sorted(n for n in vars(module) if not n.startswith('_'))}"
-            )
-        return function
+        target = module
+        resolved: list[str] = []
+
+        for part in function_name.split("."):
+            nxt = getattr(target, part, None)
+            if nxt is None:
+                where = f"{self.path.name}.{'.'.join(resolved)}" if resolved else self.path.name
+                available = sorted(n for n in vars(target) if not n.startswith("_"))
+                raise AttributeError(f"{where} must define `{part}`; found {available}")
+            target, _ = nxt, resolved.append(part)
+
+        if not callable(target):
+            raise AttributeError(f"{self.path.name}: `{function_name}` is not callable, it is {type(target).__name__}")
+        return target

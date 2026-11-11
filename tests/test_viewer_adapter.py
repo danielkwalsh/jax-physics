@@ -159,6 +159,28 @@ def test_a_renamed_entry_point_fails_loudly(module, monkeypatch):
         student_sim._oscillator.entry_point("run_simulation")
 
 
+def test_entry_point_resolves_a_dotted_path(tmp_path):
+    """An alternative constructor on a class must be as reachable as a function."""
+    path = tmp_path / "dotted.py"
+    path.write_text("class State:\n    @classmethod\n    def from_components(cls, a):\n        return ('built', a)\n")
+    handle = loader.StudentModule(path, "dotted_student_module")
+
+    assert handle.entry_point("State.from_components")(1) == ("built", 1)
+
+    with pytest.raises(AttributeError, match="must define `from_wire`"):
+        handle.entry_point("State.from_wire")
+    with pytest.raises(AttributeError, match="must define `Missing`"):
+        handle.entry_point("Missing.from_components")
+
+
+def test_entry_point_rejects_a_non_callable(tmp_path):
+    path = tmp_path / "notcallable.py"
+    path.write_text("TIMESTEP = 0.01\n")
+    handle = loader.StudentModule(path, "notcallable_student_module")
+    with pytest.raises(AttributeError, match="is not callable"):
+        handle.entry_point("TIMESTEP")
+
+
 def test_editing_a_student_file_is_picked_up_without_a_restart(tmp_path):
     """A long-running server must not serve the version it first imported."""
     path = tmp_path / "edited.py"
@@ -328,13 +350,11 @@ def test_a_missing_state_factory_explains_what_to_write(monkeypatch):
     class NoFactory(_FakeSphereModule):
         def entry_point(self, name):
             if name == sphere.STATE_FACTORY:
-                raise AttributeError(
-                    f"sphere_stuff.py must define a callable `{name}`; found ['run_sphere_simulation']"
-                )
+                raise AttributeError(f"sphere_stuff.py must define `{name}`; found []")
             return self.run
 
     monkeypatch.setattr(sphere, "_sphere", NoFactory(_sphere_history(99)))
-    with pytest.raises(ContractError, match="make_initial_state"):
+    with pytest.raises(ContractError, match=sphere.STATE_FACTORY):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 

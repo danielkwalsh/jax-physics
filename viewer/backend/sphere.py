@@ -27,9 +27,10 @@ SPHERE_PATH = Path(__file__).resolve().parents[2] / "src" / "jax_physics" / "sph
 ENTRY_POINT = "run_sphere_simulation"
 
 #: The student owns the conversion from plain numbers to a JAX pytree, so the
-#: adapter never names their dataclass type and never chooses a dtype. It
-#: validates, then calls this.
-STATE_FACTORY = "make_initial_state"
+#: adapter never imports their dataclass and never chooses a dtype. It
+#: validates, then calls this. Dotted, so an alternative constructor on the
+#: state class works as well as a module-level function.
+STATE_FACTORY = "SphereState.from_components"
 
 #: Quaternion integration drifts off the unit sphere; renormalising is the
 #: student's job. We reject rather than silently fix, but allow honest drift.
@@ -48,7 +49,8 @@ _FACTORY_HELP = (
     f"{STATE_FACTORY}(position, velocity, orientation, angular_velocity), each a "
     f"plain list of floats, returning a pytree-registered dataclass with fields "
     f"{sorted(STATE_SHAPES)}. The adapter validates the numbers but deliberately "
-    f"does not build the state: the dtype and array choices are yours."
+    f"does not build the state: the dtype and array choices are yours. "
+    f"To use a different name, change STATE_FACTORY in viewer/backend/sphere.py."
 )
 
 
