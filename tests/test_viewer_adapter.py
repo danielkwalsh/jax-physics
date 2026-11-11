@@ -234,7 +234,8 @@ def test_sphere_accepts_both_trajectory_length_conventions(monkeypatch, rows, in
     assert np.array(result["orientations"]).shape == (rows, 4)
     assert result["meta"]["includes_initial_state"] is includes_initial
     assert result["meta"]["quaternion_order"] == "wxyz"
-    assert result["meta"]["angular_velocity_frame"] == "body"
+    assert result["meta"]["angular_velocity_frame"] == "lab"
+    assert result["meta"]["quaternion_frame"] == "body_to_lab"
 
 
 def test_sphere_rejects_a_wrong_shape(monkeypatch):

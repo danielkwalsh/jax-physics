@@ -2,31 +2,65 @@ import jax
 import jax.numpy as jnp
 # Rigid sphere: translation plus rotation.
 # YOUR FILE. The viewer loads it by path and calls run_sphere_simulation below.
-# Nothing is implemented here on purpose — no dynamics, no placeholder motion.
 
 # State is a dict pytree, the same shape of thing as jax_stuff.py:
 #
 #   {"x":     (3,),   position, metres
 #    "v":     (3,),   velocity, metres/second
-#    "q":     (4,),   orientation, unit quaternion [w, x, y, z], body -> world
-#    "omega": (3,)}   angular velocity, radians/second, in the BODY frame
+#    "q":     (4,),   orientation, unit quaternion [w, x, y, z], body -> lab
+#    "omega": (3,)}   angular velocity, radians/second, in the LAB frame
 #
 # ("omega" rather than "w" so it can't be confused with q's scalar component.)
 #
-# Conventions the viewer assumes (docs/simulation_viewer_contract.md §7):
-#   - world frame right-handed, +x right, +y up, +z toward the viewer
-#   - quaternions are [w, x, y, z] and unit norm
-#   - angular velocity is expressed in the body frame
+# EVERY quantity here is expressed in the lab frame — the fixed frame the
+# viewer renders in, which its own code calls the "world" frame. They are the
+# same frame under two names. q is the one entry that has to mention both,
+# because an orientation is a map rather than a vector: it carries body
+# coordinates into lab ones.
 #
-# Two things worth knowing before you start:
-#   - Quaternion kinematics are q̇ = ½ q ⊗ [0, ω_body]. Integrating that does
-#     not preserve |q| = 1, so you will need to renormalise. The adapter
-#     rejects trajectories whose norm drifts past 1e-3 rather than quietly
-#     fixing them.
-#   - For a uniform sphere the inertia tensor is isotropic, so the Euler
-#     equations lose their coupling term and ω_body stays constant under no
-#     torque. That makes this a good first rigid body.
+# Conventions the viewer assumes (docs/simulation_viewer_contract.md §7):
+#   - lab frame right-handed, +x right, +y up, +z toward the viewer
+#   - quaternions are [w, x, y, z] and unit norm
+#   - angular velocity is expressed in the lab frame
+#
+# Two things worth knowing:
+#   - Lab-frame kinematics put the pure quaternion on the LEFT:
+#     q̇ = ½ [0, ω_lab] ⊗ q. The body-frame form is q ⊗ [0, ω_body], on the
+#     right. The two agree only when q is the identity, so the side is not a
+#     stylistic choice. Either way, integrating does not preserve |q| = 1, so
+#     you have to renormalise; the adapter rejects trajectories whose norm
+#     drifts past 1e-3 rather than quietly fixing them.
+#   - For a uniform sphere the inertia tensor is isotropic, so under no torque
+#     ω is constant in BOTH frames. Euler's equations lose their ω × Iω
+#     coupling, making ω_body constant, and d(R ω_body)/dt = R (ω_body × ω_body)
+#     = 0 carries that straight over to the lab frame.
 
+
+def q_mult(a, b):
+    a0, av = a[0], a[1:]
+    b0, bv = b[0], b[1:]
+
+    out0 = a0*b0 -  jnp.dot(av, bv)
+    outv = a0*bv + b0*av + jnp.cross(av, bv)
+    return jnp.array([out0, outv[0], outv[1], outv[2]])
+
+def quat_dot_from_omega(quat, omega):
+    return 0.5*q_mult(jnp.concatenate([jnp.zeros((1,)), omega], axis=0), quat)
+
+def state_derivative(state, time):
+    state_prime = {
+        'x': state['v'],
+        'v': 0.0,
+        'q': quat_dot_from_omega(state['q'], state['omega']),
+        'omega': 0.0
+    }
+    return state_prime
+
+def sphere_step(state, time, next_time):
+    dt = next_time - time
+    next_state = jax.tree.map(lambda s, ds: s + ds*dt, state, state_derivative(state, time))
+    next_state['q'] = next_state['q'] / jnp.linalg.norm(next_state['q'])
+    return next_state
 
 def run_sphere_simulation(initial_state, times):
     """Integrate the sphere from initial_state over times.
@@ -44,24 +78,10 @@ def run_sphere_simulation(initial_state, times):
         adapter checks for both lengths and pairs the timestamps correctly
         either way.
     """
+    def scan_f(s, x):
+        state =  sphere_step(s, x[0], x[1])
+        return state, state
+    time_pairs = (times[0:-1], times[1:])
+    _, new_states = jax.lax.scan(scan_f, initial_state, time_pairs)
 
-    # Let's create a simple test state evolution just for fun.
-    x = initial_state['x']
-    v = initial_state['v']
-    q = initial_state['q']
-    omega = initial_state['omega']
-
-    length = len(times)
-    x_out = x * jnp.ones((length, 1))
-    v_out = v * jnp.ones((length, 1))
-    q_out = q * jnp.ones((length, 1))
-    omega_out = omega * jnp.ones((length, 1))
-
-    state = {
-        'x': x_out,
-        'v': v_out,
-        'q': q_out,
-        'omega': omega_out,
-    }
-
-    return state
+    return new_states

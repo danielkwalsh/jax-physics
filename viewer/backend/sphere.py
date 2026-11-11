@@ -156,8 +156,9 @@ def _to_contract(history, times: np.ndarray, dt: float, duration: float) -> dict
             "dtype": str(np.asarray(history["x"]).dtype),
             "includes_initial_state": includes_initial,
             "quaternion_order": "wxyz",
-            "quaternion_frame": "body_to_world",
-            "angular_velocity_frame": "body",
+            # "lab" is the viewer's world frame under the student's name for it.
+            "quaternion_frame": "body_to_lab",
+            "angular_velocity_frame": "lab",
             "max_quaternion_drift": drift,
             "spatial_dim": SPATIAL_DIM,
             "source": "python-jax",

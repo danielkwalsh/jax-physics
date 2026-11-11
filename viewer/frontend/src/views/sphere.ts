@@ -1,19 +1,19 @@
-/** Rigid-sphere view — SCAFFOLD ONLY.
+/** Rigid-sphere view.
  *
- *  There are no rotational dynamics here and none are synthesised. The view
- *  establishes the visual representation and the quaternion conventions so
- *  that a real JAX trajectory can be dropped in later via setTrajectory().
+ *  All motion comes from src/jax_physics/sphere_stuff.py via the Python
+ *  backend. Nothing here synthesises rotation: with no trajectory loaded the
+ *  view shows a static POSE PREVIEW, labelled as such.
  *
- *  What works today: a static POSE PREVIEW from directly supplied values.
- *  That is not a simulation and is labelled as such in the UI.
+ *  Playback is separate from simulation, as on the oscillator tab. The frame
+ *  loop only reads a trajectory that JAX already produced.
  */
 
 import * as THREE from "three";
 import type { Stage } from "../scene";
-import { button, el, vectorField } from "../dom";
+import { button, el, scalarField, vectorField } from "../dom";
 import { assertUnitQuaternion, normalizeQuaternion, quatNorm, slerp, toThreeOrder } from "../quaternion";
-import { lowerBound } from "../playback";
-import type { QuatWXYZ, Vec3 } from "../types";
+import { lowerBound, PlaybackClock } from "../playback";
+import type { QuatWXYZ, Trajectory, Vec3 } from "../types";
 
 /** The trajectory shape the student will eventually produce in JAX.
  *  Mirrors viewer/backend/sphere.py::SphereTrajectory. */
@@ -29,28 +29,54 @@ export class SphereView {
 
   private sphere: THREE.Mesh | null = null;
   private trajectory: SphereTrajectory | null = null;
+  private clock: PlaybackClock | null = null;
 
-  private readonly position = vectorField("position (m)", [0, 0.6, 0]);
-  private readonly quaternion = vectorField("orientation [w, x, y, z]", [1, 0, 0, 0], 0.05);
+  private readonly position = vectorField("initial position x₀ (m)", [0, 0.6, 0]);
+  private readonly velocity = vectorField("initial velocity v₀ (m/s)", [0, 0, 0]);
+  private readonly quaternion = vectorField("initial orientation q₀ [w, x, y, z]", [1, 0, 0, 0], 0.05);
+  // Lab frame, rad/s. A nonzero value here is what makes the sphere spin:
+  // q̇ = ½ [0, ω] ⊗ q, so ω = 0 means the orientation never changes.
+  private readonly omega = vectorField("initial angular velocity ω₀ (rad/s, lab)", [0, 0, 2], 0.1);
+  private readonly duration = scalarField("duration (s)", 10, 0.5, 0.1);
+  private readonly dt = scalarField("integration dt (s)", 0.01, 0.001, 0.0001);
+  private readonly speedInput = el("input", {
+    type: "range", min: "0.1", max: "3", step: "0.1", value: "1",
+  });
   private readonly status = el("p", { class: "status" }, ["pose preview — not a simulation"]);
+  private readonly timeLabel = el("p", { class: "time" }, ["t = —"]);
+  private readonly playButton = button("Start", () => this.togglePlay());
 
   constructor(private readonly stage: Stage) {
+    this.playButton.disabled = true;
+    this.speedInput.addEventListener("input", () => {
+      if (this.clock) this.clock.speed = Number(this.speedInput.value);
+    });
+
     this.panel.append(
       el("h2", {}, ["Rigid sphere"]),
-      el("p", { class: "warn" }, [
-        "Scaffold. The dynamics are yours to implement — see src/jax_physics/sphere_stuff.py.",
-      ]),
-      el("h3", {}, ["Pose preview"]),
       el("p", { class: "hint" }, [
-        "Sets a single static orientation. No integration happens; nothing moves on its own.",
+        "Motion is computed by your JAX code in src/jax_physics/sphere_stuff.py.",
       ]),
       this.position.row,
+      this.velocity.row,
       this.quaternion.row,
+      this.omega.row,
+      this.duration.row,
+      this.dt.row,
+      el("label", { class: "field" }, [el("span", {}, ["playback speed"]), this.speedInput]),
+      el("div", { class: "buttons" }, [
+        button("Run simulation", () => void this.attemptSimulate()),
+        this.playButton,
+        button("Reset", () => this.reset()),
+      ]),
       el("div", { class: "buttons" }, [
         button("Apply pose", () => this.applyPose()),
         button("Normalise", () => this.normalise()),
-        button("Run simulation", () => void this.attemptSimulate()),
       ]),
+      el("p", { class: "hint" }, [
+        "“Apply pose” just previews q₀ as a static orientation. It is not a simulation.",
+      ]),
+      this.timeLabel,
       this.status,
       el("h3", {}, ["Conventions"]),
       el("ul", { class: "conventions" }, [
@@ -109,24 +135,23 @@ export class SphereView {
     }
   }
 
-  /** Honest wiring: the request is real and will start working the moment
-   *  src/jax_physics/sphere_stuff.py is implemented. Until then the backend
-   *  answers 501 and we say so rather than animating something invented. */
+  /** Fetch one trajectory. This is the only place simulation happens.
+   *  The backend answers 501 while sphere_stuff.py is unimplemented, and we
+   *  say so rather than animating something invented. */
   private async attemptSimulate(): Promise<void> {
     this.setStatus("requesting sphere trajectory…", "busy");
-    const position = this.position.read();
-    const orientation = this.quaternion.read();
+    this.playButton.disabled = true;
     try {
       const response = await fetch("http://127.0.0.1:8000/api/sphere", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          position0: position,
-          velocity0: [0, 0, 0],
-          orientation0: orientation,
-          angular_velocity0: [0, 0, 0],
-          duration: 10,
-          dt: 0.01,
+          position0: this.position.read(),
+          velocity0: this.velocity.read(),
+          orientation0: this.quaternion.read(),
+          angular_velocity0: this.omega.read(),
+          duration: this.duration.read(),
+          dt: this.dt.read(),
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -148,8 +173,26 @@ export class SphereView {
         positions: body.positions,
         orientations: body.orientations,
       });
+      // PlaybackClock needs velocities for its own sampling; the sphere view
+      // reads orientation out of the trajectory itself, via showAt().
+      this.clock = new PlaybackClock({
+        times: body.times,
+        positions: body.positions,
+        velocities: body.velocities,
+        meta: body.meta,
+      } as Trajectory);
+      this.clock.speed = Number(this.speedInput.value);
+      this.drawPath(body.positions);
+      this.playButton.disabled = false;
+      this.playButton.textContent = "Start";
       this.showAt(body.times[0]);
-      this.setStatus(`trajectory received — ${body.times.length} samples`, "ok");
+      this.updateTimeLabel();
+      const drift = body.meta?.max_quaternion_drift ?? 0;
+      this.setStatus(
+        `trajectory received — ${body.times.length} samples, dt = ${body.meta?.dt} s` +
+          `  ·  max |q| drift ${drift.toExponential(1)}`,
+        "ok",
+      );
     } catch (error) {
       // A rejected fetch cannot tell "server is down" apart from "server
       // replied but the browser blocked it". Ask /api/health before blaming
@@ -188,8 +231,50 @@ export class SphereView {
     this.sphere.quaternion.set(...toThreeOrder(q));
   }
 
-  onFrame(_wallClockDelta: number): void {
-    // Nothing animates: there is no sphere model yet, and none is invented.
+  private togglePlay(): void {
+    if (!this.clock) return;
+    this.clock.toggle();
+    this.playButton.textContent = this.clock.playing ? "Pause" : "Resume";
+  }
+
+  private reset(): void {
+    this.clock?.reset();
+    this.playButton.textContent = "Start";
+    if (this.clock) this.showAt(this.clock.time);
+    this.updateTimeLabel();
+  }
+
+  /** Advances playback only; it never touches the integrator. */
+  onFrame(wallClockDelta: number): void {
+    if (!this.clock) return;
+    const wasPlaying = this.clock.playing;
+    this.clock.advance(wallClockDelta);
+    if (wasPlaying && !this.clock.playing) {
+      this.playButton.textContent = "Start";
+    }
+    this.showAt(this.clock.time);
+    this.updateTimeLabel();
+  }
+
+  private updateTimeLabel(): void {
+    if (!this.clock) return;
+    this.timeLabel.textContent = `t = ${this.clock.time.toFixed(3)} s / ${this.clock.end.toFixed(2)} s`;
+  }
+
+  /** The path the sphere's centre travels, so translation is readable. */
+  private drawPath(positions: Vec3[]): void {
+    this.build();
+    let radius = 1;
+    for (const p of positions) radius = Math.max(radius, Math.hypot(p[0], p[1], p[2]));
+    if (positions.length > 1) {
+      this.stage.content.add(
+        new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(positions.map((p) => new THREE.Vector3(...p))),
+          new THREE.LineBasicMaterial({ color: 0x3d5a8a }),
+        ),
+      );
+    }
+    this.stage.frameTo(radius + 0.8);
   }
 
   private setStatus(text: string, kind: "ok" | "busy" | "error"): void {
