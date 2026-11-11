@@ -1,7 +1,7 @@
 """Locates the student's oscillator module. Nothing here changes the physics.
 
 The viewer's entire coupling to the oscillator is three names: this path, and
-the functions `run_simulation` and `update` that `adapter.py` calls. Rename any
+the functions `run_simulation` and `update` that `oscillator.py` calls. Rename any
 of them and you get a clear failure, never silently wrong output.
 """
 

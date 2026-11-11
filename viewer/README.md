@@ -60,7 +60,7 @@ Those paths are `SIM_PATH` in `backend/student_sim.py` and `SPHERE_PATH` in
 `FileNotFoundError` or an `AttributeError` listing what it found instead —
 never silently wrong output.
 
-Nothing reaches into your oscillator except one line, in `backend/adapter.py`:
+Nothing reaches into your oscillator except one line, in `backend/oscillator.py`:
 
 ```python
 history = module.run_simulation(module.update, initial_state, times)
@@ -116,37 +116,42 @@ and it is not an integration method.
 
 ## Coordinates and quaternions
 
-Right-handed world frame, **+x right, +y up, +z toward you**; metres, m/s,
+Right-handed lab frame, **+x right, +y up, +z toward you**; metres, m/s,
 radians, seconds. Three.js uses the same convention, so positions pass through
-unchanged — only a camera framing scale is applied.
+unchanged — only a camera framing scale is applied. "Lab" and "world" name the
+same fixed frame; the physics uses the first, the renderer the second.
 
 For the sphere, quaternions are `[w, x, y, z]`, unit norm, active rotation from
-body frame to world frame, with angular velocity in the body frame. **Three.js
+body frame to lab frame, with angular velocity in the **lab** frame. **Three.js
 orders components `(x, y, z, w)`.** That conversion lives in exactly one place,
 `frontend/src/quaternion.ts`, and is unit tested.
 
 ## What you need to implement for the rotating sphere
 
-Write `run_sphere_simulation` in **`src/jax_physics/sphere_stuff.py`** — your
-directory, alongside `jax_stuff.py`. The stub is already there and raises
-`NotImplementedError`. Fill it in and the view renders with no other changes.
+`run_sphere_simulation` lives in **`src/jax_physics/sphere_stuff.py`** — your
+directory, alongside `jax_stuff.py`. The viewer renders whatever it returns,
+with no changes needed on this side.
 
 ```python
 def run_sphere_simulation(initial_state, times):
-    """initial_state: {"x": (3,), "v": (3,), "q": (4,) [w,x,y,z], "omega": (3,) body}
+    """initial_state: {"x": (3,), "v": (3,), "q": (4,) [w,x,y,z], "omega": (3,) lab}
     returns the same keys with a leading time axis: (N,3) (N,3) (N,4) (N,3)"""
 ```
 
 The state is a dict pytree like your oscillator's, so a `lax.scan` driver
 carries over. The adapter takes `N == len(times)` or `N == len(times) - 1`.
 
-One thing to plan for: \(\dot q = \tfrac12 q \otimes [0, \omega_{body}]\) does
+One thing to plan for: \(\dot q = \tfrac12 [0, \omega_{lab}] \otimes q\) does
 not preserve `|q| = 1` under numerical integration, so renormalise inside your
-integrator. The adapter rejects drift beyond 1e-3 rather than hiding it.
+integrator. The adapter rejects drift beyond 1e-3 rather than hiding it. The
+pure quaternion goes on the **left** for lab-frame angular velocity; the right
+is the body-frame convention, and swapping them rotates about the wrong axis
+without tripping any check.
 
-Today the sphere view offers a **static pose preview** only, clearly labelled,
-and `/api/sphere` returns 501. No rotational dynamics are implemented or faked.
-Display-only SLERP is in place for when real samples arrive.
+If the function raises `NotImplementedError`, `/api/sphere` returns 501 and the
+view says so. No rotational dynamics are ever faked. The view also has a static
+pose preview, clearly separated from simulation, and interpolation between
+samples is display-only SLERP.
 
 ## Remaining work for a browser-only deployment
 
@@ -179,15 +184,16 @@ reset, interpolation, and quaternion ordering.
 ```
 src/jax_physics/            YOUR physics
   jax_stuff.py              the oscillator
-  sphere_stuff.py           the sphere (stub, yours to write)
+  sphere_stuff.py           the sphere
 
 viewer/                     transport and rendering only
   export_model.py          build step: your JAX -> ONNX
   backend/
     loader.py              executes your files by path
     student_sim.py         where the oscillator lives
-    adapter.py             validation + JAX arrays -> plain numbers
-    sphere.py              where the sphere lives, same pattern
+    contract.py            shared rules both adapters obey
+    oscillator.py          adapter: validate, call, convert to plain numbers
+    sphere.py              adapter: the same four steps, plus |q| = 1
     server.py              FastAPI, one request -> one trajectory
   frontend/src/
     contract.ts            shared validation, used by both backends

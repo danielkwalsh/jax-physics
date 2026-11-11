@@ -168,14 +168,18 @@ unconditionally unstable. Energy grows ~10.5% over the default 10 s run and the
 marker's amplitude visibly widens. That is your integrator, faithfully shown.
 The viewer does not damp, clamp, or renormalise it.
 
-## 7. Sphere interface (not yet implemented)
+## 7. Sphere interface
 
-Conventions adopted for the future rigid-sphere model:
+Conventions adopted for the rigid-sphere model:
 
-- World frame as §5, right-handed, y up.
+- **Lab frame** as §5, right-handed, y up. "Lab" is the student's name for the
+  fixed frame the viewer's own code calls "world" — one frame, two names.
 - Quaternion ordering **`[w, x, y, z]`**, unit norm.
-- Active rotation, **body frame → world frame**.
-- Angular velocity in the **body frame**, rad/s.
+- Active rotation, **body frame → lab frame**.
+- Angular velocity in the **lab frame**, rad/s.
+
+Every state quantity is expressed in the lab frame. The quaternion is the only
+entry naming both frames, because an orientation is a map rather than a vector.
 
 Three.js `THREE.Quaternion` is `(x, y, z, w)` — a different ordering. The
 conversion lives in exactly one place, `frontend/src/quaternion.ts`, and is unit
@@ -197,7 +201,7 @@ State is a dict pytree, mirroring `jax_stuff.py`:
 
 ```text
 {"x":     (3,) m,                  "v":     (3,) m/s,
- "q":     (4,) unit [w, x, y, z],  "omega": (3,) rad/s, body frame}
+ "q":     (4,) unit [w, x, y, z],  "omega": (3,) rad/s, lab frame}
 ```
 
 The angular velocity key is `omega`, not `w`, so that it cannot be confused
@@ -216,12 +220,18 @@ unchanged; it pairs timestamps correctly for both and reports which in
 - all values finite
 - `|q| = 1` to within **1e-3** along the whole trajectory
 
-That last one matters: \(\dot q = \tfrac12 q \otimes [0, \omega_{body}]\) does
+That last one matters: \(\dot q = \tfrac12 [0, \omega_{lab}] \otimes q\) does
 not preserve norm under numerical integration, so you must renormalise inside
 your integrator. The adapter **rejects** drift rather than quietly fixing it,
 because silently normalising would hide a real integration problem.
 
-`src/jax_physics/sphere_stuff.py` currently raises `NotImplementedError`, and
-`/api/sphere` answers **501** until it doesn't. No synthetic trajectory is
-generated anywhere. The sphere view offers a **static pose preview** only,
-labelled as such. Display-only SLERP is in place for when real samples arrive.
+Note the side. Lab-frame angular velocity multiplies from the **left**; the
+body-frame convention would be \(\tfrac12 q \otimes [0, \omega_{body}]\), from
+the right. The two coincide only when \(q\) is the identity, so a mismatch
+between the convention and the formula produces a plausible-looking trajectory
+that rotates about the wrong axis, and no check here will catch it.
+
+If `run_sphere_simulation` raises `NotImplementedError`, `/api/sphere` answers
+**501** and the view says so. No synthetic trajectory is ever generated. The
+sphere view also offers a **static pose preview**, labelled as such and
+separate from simulation. Interpolation between samples is display-only SLERP.

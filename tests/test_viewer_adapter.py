@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from viewer.backend import adapter, loader, sphere, student_sim
+from viewer.backend import loader, oscillator, sphere, student_sim
+from viewer.backend.contract import ContractError, build_times
 
 REPO = Path(__file__).resolve().parents[1]
 FRONTEND_SRC = REPO / "viewer" / "frontend" / "src"
@@ -39,7 +40,7 @@ def test_the_real_jax_simulator_is_invoked(module, monkeypatch):
         return original(update, initial_state, times)
 
     monkeypatch.setattr(module, "run_simulation", spy)
-    adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], duration=1.0, dt=0.01)
+    oscillator.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], duration=1.0, dt=0.01)
 
     assert len(calls) == 1, "adapter must call the student's run_simulation exactly once"
 
@@ -52,7 +53,7 @@ def test_initial_conditions_reach_the_simulator(module, monkeypatch):
         "run_simulation",
         lambda u, s, t: (seen.update(x=np.asarray(s["x"]), v=np.asarray(s["v"]), n=len(t)), original(u, s, t))[1],
     )
-    adapter.simulate_oscillator([0.3, -0.7, 2.0], [1.5, 0.0, -0.2], duration=2.0, dt=0.01)
+    oscillator.simulate_oscillator([0.3, -0.7, 2.0], [1.5, 0.0, -0.2], duration=2.0, dt=0.01)
 
     assert seen["x"].tolist() == pytest.approx([0.3, -0.7, 2.0])
     assert seen["v"].tolist() == pytest.approx([1.5, 0.0, -0.2])
@@ -60,21 +61,21 @@ def test_initial_conditions_reach_the_simulator(module, monkeypatch):
 
 
 def test_initial_conditions_actually_change_the_output():
-    a = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0, 0.01)
-    b = adapter.simulate_oscillator([2.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0, 0.01)
+    a = oscillator.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0, 0.01)
+    b = oscillator.simulate_oscillator([2.0, 0.0, 0.0], [0.0, 0.0, 0.0], 5.0, 0.01)
     assert not np.allclose(a["positions"], b["positions"]), "controls must affect the simulation"
     # Linear system: doubling x0 doubles the response.
     assert np.allclose(np.array(b["positions"]), 2 * np.array(a["positions"]), rtol=1e-5)
 
 
 def test_all_three_spatial_components_are_live():
-    result = adapter.simulate_oscillator([1.0, 0.5, -0.25], [0.0, 0.3, 0.0], 10.0, 0.01)
+    result = oscillator.simulate_oscillator([1.0, 0.5, -0.25], [0.0, 0.3, 0.0], 10.0, 0.01)
     amplitude = np.abs(np.array(result["positions"])).max(axis=0)
     assert (amplitude > 0.2).all(), f"expected motion on all 3 axes, got {amplitude}"
 
 
 def test_shapes_and_lengths_are_consistent():
-    result = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01)
+    result = oscillator.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01)
     n = len(result["times"])
     assert n == 999, "arange(0,10,0.01) gives 1000 times; scan emits 999 states"
     assert np.array(result["positions"]).shape == (n, 3)
@@ -83,7 +84,7 @@ def test_shapes_and_lengths_are_consistent():
 
 def test_times_are_monotonic_and_offset_by_one_step():
     """Contract §4: state i belongs to times[i+1]; t0 is absent and declared."""
-    result = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.01)
+    result = oscillator.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.01)
     times = np.array(result["times"])
     assert (np.diff(times) > 0).all()
     assert times[0] == pytest.approx(0.01, abs=1e-6), "first sample is one dt in, not t=0"
@@ -95,12 +96,12 @@ def test_adapter_does_not_alter_the_trajectory(module):
     import jax.numpy as jnp
 
     x0, v0 = [1.0, 0.5, -0.25], [0.0, 0.3, 0.0]
-    times = adapter.build_times(10.0, 0.01)
+    times = build_times(10.0, 0.01)
     direct = module.run_simulation(
         module.update, {"x": jnp.asarray(x0, jnp.float32), "v": jnp.asarray(v0, jnp.float32)}, times
     )
 
-    result = adapter.simulate_oscillator(x0, v0, 10.0, 0.01)
+    result = oscillator.simulate_oscillator(x0, v0, 10.0, 0.01)
     assert np.array_equal(np.array(result["positions"]), np.asarray(direct["x"], dtype=np.float64))
     assert np.array_equal(np.array(result["velocities"]), np.asarray(direct["v"], dtype=np.float64))
 
@@ -117,27 +118,27 @@ def test_adapter_does_not_alter_the_trajectory(module):
     ],
 )
 def test_invalid_input_raises_rather_than_being_silently_fixed(x0, v0, duration, dt):
-    with pytest.raises(adapter.ContractError):
-        adapter.simulate_oscillator(x0, v0, duration, dt)
+    with pytest.raises(ContractError):
+        oscillator.simulate_oscillator(x0, v0, duration, dt)
 
 
 def test_inconsistent_simulator_output_is_reported(module, monkeypatch):
     import jax.numpy as jnp
 
     monkeypatch.setattr(module, "run_simulation", lambda u, s, t: {"x": jnp.zeros((5, 3)), "v": jnp.zeros((5, 3))})
-    with pytest.raises(adapter.ContractError, match="does not match expected"):
-        adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01)
+    with pytest.raises(ContractError, match="does not match expected"):
+        oscillator.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0, 0.01)
 
 
 def test_rendering_cannot_influence_the_integration_step():
     """dt comes only from the request; nothing frame-related is an input."""
     import inspect
 
-    signature = inspect.signature(adapter.simulate_oscillator)
+    signature = inspect.signature(oscillator.simulate_oscillator)
     assert set(signature.parameters) == {"x0", "v0", "duration", "dt"}
 
-    coarse = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.01)
-    fine = adapter.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.001)
+    coarse = oscillator.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.01)
+    fine = oscillator.simulate_oscillator([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, 0.001)
     assert coarse["meta"]["dt"] == 0.01 and len(coarse["times"]) == 99
     assert fine["meta"]["dt"] == 0.001 and len(fine["times"]) == 999
 
@@ -242,19 +243,19 @@ def test_sphere_rejects_a_wrong_shape(monkeypatch):
     bad = _sphere_history(99)
     bad["q"] = np.zeros((99, 3))
     monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(bad))
-    with pytest.raises(adapter.ContractError, match="q has shape"):
+    with pytest.raises(ContractError, match="q has shape"):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 
 def test_sphere_rejects_quaternion_drift_instead_of_renormalising(monkeypatch):
     drifting = np.tile([1.02, 0.0, 0.0, 0.0], (99, 1))
     monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(_sphere_history(99, drifting)))
-    with pytest.raises(adapter.ContractError, match="unit sphere"):
+    with pytest.raises(ContractError, match="unit sphere"):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 
 def test_sphere_rejects_a_non_unit_initial_orientation():
-    with pytest.raises(adapter.ContractError, match="unit quaternion"):
+    with pytest.raises(ContractError, match="unit quaternion"):
         sphere.simulate_sphere(orientation0=[1.0, 1.0, 0.0, 0.0], duration=1.0, dt=0.01)
 
 
@@ -286,7 +287,7 @@ def test_exported_model_matches_the_jax_simulator(module):
     names = [i.name for i in session.get_inputs()]
     x0 = np.array([1.0, 0.5, -0.25], np.float32)
     v0 = np.array([0.0, 0.3, 0.0], np.float32)
-    times = adapter.build_times(10.0, 0.01)
+    times = build_times(10.0, 0.01)
 
     got = session.run(None, dict(zip(names, [x0, v0, times], strict=True)))
     want = module.run_simulation(module.update, {"x": jnp.asarray(x0), "v": jnp.asarray(v0)}, times)

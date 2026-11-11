@@ -15,6 +15,10 @@ interface View {
   dispose(): void;
 }
 
+/** View shown on load. Must match the button marked `active` in index.html,
+ *  otherwise the highlight flickers before the first render. */
+const DEFAULT_VIEW = "sphere";
+
 const canvas = document.getElementById("canvas") as HTMLCanvasElement;
 const panel = document.getElementById("panel")!;
 const nav = document.getElementById("views")!;
@@ -37,7 +41,7 @@ nav.addEventListener("click", (event) => {
   if (target.dataset.view) show(target.dataset.view);
 });
 
-show("oscillator");
+show(DEFAULT_VIEW);
 
 // Wall-clock driven. A slow frame produces a larger delta, so playback runs at
 // the same real-time rate at 30, 60, or 120 fps. The integration timestep is

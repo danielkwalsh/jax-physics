@@ -1,7 +1,7 @@
 /** The one place that converts between physics and Three.js quaternions.
  *
  *  Physics convention (docs/simulation_viewer_contract.md §7):
- *    [w, x, y, z], unit norm, ACTIVE rotation, body frame -> world frame.
+ *    [w, x, y, z], unit norm, ACTIVE rotation, body frame -> lab frame.
  *  Three.js convention:
  *    (x, y, z, w) — same handedness and meaning, DIFFERENT COMPONENT ORDER.
  *

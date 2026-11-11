@@ -80,9 +80,10 @@ export class SphereView {
       this.status,
       el("h3", {}, ["Conventions"]),
       el("ul", { class: "conventions" }, [
-        el("li", {}, ["world frame right-handed, +x right, +y up, +z toward you"]),
-        el("li", {}, ["quaternion [w, x, y, z], unit norm, body → world (active)"]),
-        el("li", {}, ["angular velocity in the body frame, rad/s"]),
+        el("li", {}, ["lab frame right-handed, +x right, +y up, +z toward you"]),
+        el("li", {}, ["quaternion [w, x, y, z], unit norm, body → lab (active)"]),
+        el("li", {}, ["angular velocity in the lab frame, rad/s"]),
+        el("li", {}, ["“lab” is the fixed frame the scene is drawn in; the renderer calls it “world”"]),
         el("li", {}, ["Three.js uses (x, y, z, w); conversion lives in src/quaternion.ts"]),
       ]),
     );
@@ -98,7 +99,7 @@ export class SphereView {
       new THREE.SphereGeometry(0.6, 64, 48),
       new THREE.MeshStandardMaterial({ map: asymmetricTexture(), roughness: 0.55 }),
     );
-    // Body axes, so the body frame is visible against the world axes.
+    // Body axes, so the body frame is visible against the fixed lab axes.
     this.sphere.add(new THREE.AxesHelper(0.95));
     this.stage.content.add(this.sphere);
     this.stage.frameTo(1.4);

@@ -1,16 +1,25 @@
 """Adapter for the student's rigid-sphere module.
 
-Mirrors `student_sim.py` + `adapter.py` exactly: find the file by path, call
-one named function, validate the result against the contract, convert to plain
-numbers. The physics lives in `src/jax_physics/sphere_stuff.py` and is not
-implemented yet; this file never supplies a fallback trajectory.
+Sibling of `oscillator.py`: find the file by path, call one named function,
+validate the result against the contract, convert to plain numbers. The shared
+rules live in `contract.py`. The physics lives in
+`src/jax_physics/sphere_stuff.py`; this file never supplies a fallback
+trajectory.
 """
 
 from pathlib import Path
 
 import numpy as np
 
-from viewer.backend.adapter import MAX_STEPS, SPATIAL_DIM, ContractError, build_times
+from viewer.backend.contract import (
+    SPATIAL_DIM,
+    ContractError,
+    align_times,
+    build_times,
+    check_finite,
+    check_sample_times,
+    validate_vector,
+)
 from viewer.backend.loader import StudentModule
 
 SPHERE_PATH = Path(__file__).resolve().parents[2] / "src" / "jax_physics" / "sphere_stuff.py"
@@ -47,15 +56,6 @@ def is_implemented() -> bool:
     return True
 
 
-def _validate_initial(name: str, value, length: int) -> np.ndarray:
-    array = np.asarray(value, dtype=np.float64)
-    if array.shape != (length,):
-        raise ContractError(f"{name} must have shape ({length},), got {array.shape}")
-    if not np.all(np.isfinite(array)):
-        raise ContractError(f"{name} must be finite, got {array.tolist()}")
-    return array
-
-
 def simulate_sphere(
     position0: list[float] | None = None,
     velocity0: list[float] | None = None,
@@ -72,11 +72,11 @@ def simulate_sphere(
     """
     import jax.numpy as jnp
 
-    x0 = _validate_initial("position0", position0 if position0 is not None else [0, 0, 0], 3)
-    v0 = _validate_initial("velocity0", velocity0 if velocity0 is not None else [0, 0, 0], 3)
-    q0 = _validate_initial("orientation0", orientation0 if orientation0 is not None else [1, 0, 0, 0], 4)
-    omega0 = _validate_initial(
-        "angular_velocity0", angular_velocity0 if angular_velocity0 is not None else [0, 0, 0], 3
+    x0 = validate_vector("position0", position0 if position0 is not None else [0, 0, 0], 3, np.float64)
+    v0 = validate_vector("velocity0", velocity0 if velocity0 is not None else [0, 0, 0], 3, np.float64)
+    q0 = validate_vector("orientation0", orientation0 if orientation0 is not None else [1, 0, 0, 0], 4, np.float64)
+    omega0 = validate_vector(
+        "angular_velocity0", angular_velocity0 if angular_velocity0 is not None else [0, 0, 0], 3, np.float64
     )
 
     norm = float(np.linalg.norm(q0))
@@ -84,8 +84,6 @@ def simulate_sphere(
         raise ContractError(f"orientation0 must be a unit quaternion [w,x,y,z], |q| = {norm:.9f}")
 
     times = build_times(duration, dt)
-    if times.size < 2:
-        raise ContractError(f"time grid needs at least 2 points, got {times.size}")
 
     if not _sphere.exists:
         raise SphereNotImplemented(f"no sphere module at {SPHERE_PATH}")
@@ -118,24 +116,10 @@ def _to_contract(history, times: np.ndarray, dt: float, duration: float) -> dict
         if arrays[key].shape != (rows, width):
             raise ContractError(f"{key} has shape {arrays[key].shape}, expected ({rows}, {width})")
 
-    # Accept either convention: a scan-driven loop emits N-1 states starting at
-    # times[1]; a loop that includes the initial state emits N.
-    if rows == times.size:
-        sample_times = times.astype(np.float64)
-        includes_initial = True
-    elif rows == times.size - 1:
-        sample_times = times[1:].astype(np.float64)
-        includes_initial = False
-    else:
-        raise ContractError(f"got {rows} states for {times.size} timestamps; expected {times.size} or {times.size - 1}")
-
-    if rows > MAX_STEPS:
-        raise ContractError(f"{rows} samples exceeds the {MAX_STEPS} limit")
-    if not np.all(np.diff(sample_times) > 0):
-        raise ContractError("timestamps are not strictly increasing")
+    sample_times, includes_initial = align_times(rows, times)
+    check_sample_times(sample_times)
     for key, array in arrays.items():
-        if not np.all(np.isfinite(array)):
-            raise ContractError(f"{key} contains non-finite values")
+        check_finite(key, array)
 
     drift = float(np.abs(np.linalg.norm(arrays["q"], axis=1) - 1.0).max())
     if drift > QUATERNION_TOLERANCE:

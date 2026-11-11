@@ -13,7 +13,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from viewer.backend import adapter, sphere
+from viewer.backend import oscillator, sphere, student_sim
+from viewer.backend.contract import ContractError
 
 log = logging.getLogger(__name__)
 
@@ -51,14 +52,14 @@ class OscillatorRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "simulation": str(adapter.student_sim.SIM_PATH)}
+    return {"status": "ok", "simulation": str(student_sim.SIM_PATH)}
 
 
 @app.post("/api/oscillator")
-def oscillator(request: OscillatorRequest) -> dict:
+def oscillator_trajectory(request: OscillatorRequest) -> dict:
     try:
-        return adapter.simulate_oscillator(x0=request.x0, v0=request.v0, duration=request.duration, dt=request.dt)
-    except adapter.ContractError as error:
+        return oscillator.simulate_oscillator(x0=request.x0, v0=request.v0, duration=request.duration, dt=request.dt)
+    except ContractError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:
         raise _student_error(error) from error
@@ -67,7 +68,7 @@ def oscillator(request: OscillatorRequest) -> dict:
 class SphereRequest(BaseModel):
     position0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
     velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
-    # Unit quaternion [w, x, y, z], body frame -> world frame.
+    # Unit quaternion [w, x, y, z], body frame -> lab frame.
     orientation0: list[float] = Field(default=[1.0, 0.0, 0.0, 0.0], min_length=4, max_length=4)
     # Body-frame angular velocity, rad/s.
     angular_velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
@@ -85,7 +86,7 @@ def sphere_trajectory(request: SphereRequest) -> dict:
         return sphere.simulate_sphere(**request.model_dump())
     except sphere.SphereNotImplemented as error:
         raise HTTPException(status_code=501, detail=str(error)) from error
-    except adapter.ContractError as error:
+    except ContractError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:
         raise _student_error(error) from error
