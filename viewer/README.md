@@ -133,13 +133,21 @@ directory, alongside `jax_stuff.py`. The viewer renders whatever it returns,
 with no changes needed on this side.
 
 ```python
+def make_initial_state(position, velocity, orientation, angular_velocity):
+    """Four plain list[float], already validated. Returns your state dataclass."""
+
 def run_sphere_simulation(initial_state, times):
-    """initial_state: {"x": (3,), "v": (3,), "q": (4,) [w,x,y,z], "omega": (3,) lab}
-    returns the same keys with a leading time axis: (N,3) (N,3) (N,4) (N,3)"""
+    """Returns the same dataclass with a leading time axis on every field:
+    x (N,3), v (N,3), q (N,4), omega (N,3)"""
 ```
 
-The state is a dict pytree like your oscillator's, so a `lax.scan` driver
-carries over. The adapter takes `N == len(times)` or `N == len(times) - 1`.
+State is a pytree-registered dataclass with fields `x`, `v`, `q`, `omega`. The
+adapter reads them with `dataclasses.fields` and never imports your type, so
+the class stays yours to restructure. You own `make_initial_state` because it
+is where the dtype is chosen, and that is your call, not the viewer's.
+
+A `lax.scan` driver carries over unchanged. The adapter takes
+`N == len(times)` or `N == len(times) - 1`.
 
 One thing to plan for: \(\dot q = \tfrac12 [0, \omega_{lab}] \otimes q\) does
 not preserve `|q| = 1` under numerical integration, so renormalise inside your

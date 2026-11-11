@@ -7,6 +7,7 @@ rules live in `contract.py`. The physics lives in
 trajectory.
 """
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -25,15 +26,30 @@ from viewer.backend.loader import StudentModule
 SPHERE_PATH = Path(__file__).resolve().parents[2] / "src" / "jax_physics" / "sphere_stuff.py"
 ENTRY_POINT = "run_sphere_simulation"
 
+#: The student owns the conversion from plain numbers to a JAX pytree, so the
+#: adapter never names their dataclass type and never chooses a dtype. It
+#: validates, then calls this.
+STATE_FACTORY = "make_initial_state"
+
 #: Quaternion integration drifts off the unit sphere; renormalising is the
 #: student's job. We reject rather than silently fix, but allow honest drift.
 QUATERNION_TOLERANCE = 1e-3
 
 _sphere = StudentModule(SPHERE_PATH, "student_sphere")
 
-#: Keys the student's run_sphere_simulation takes and returns. "omega" rather
-#: than "w" so it cannot be confused with the quaternion's scalar component.
+#: Field names the student's state dataclass exposes, and their widths.
+#: "omega" rather than "w" so it cannot be confused with q's scalar component.
+#: The adapter reads these fields off the returned instance; it never imports
+#: the type, so the dataclass itself stays private to sphere_stuff.py.
 STATE_SHAPES = {"x": 3, "v": 3, "q": 4, "omega": 3}
+
+_FACTORY_HELP = (
+    f"{SPHERE_PATH.name} must define "
+    f"{STATE_FACTORY}(position, velocity, orientation, angular_velocity), each a "
+    f"plain list of floats, returning a pytree-registered dataclass with fields "
+    f"{sorted(STATE_SHAPES)}. The adapter validates the numbers but deliberately "
+    f"does not build the state: the dtype and array choices are yours."
+)
 
 
 class SphereNotImplemented(RuntimeError):
@@ -56,6 +72,14 @@ def is_implemented() -> bool:
     return True
 
 
+def _required(name: str, help_text: str):
+    """Fetch a function the contract requires, failing with instructions."""
+    try:
+        return _sphere.entry_point(name)
+    except AttributeError as error:
+        raise ContractError(f"{error}\n\n{help_text}") from error
+
+
 def simulate_sphere(
     position0: list[float] | None = None,
     velocity0: list[float] | None = None,
@@ -70,8 +94,6 @@ def simulate_sphere(
         SphereNotImplemented: while `run_sphere_simulation` is still a stub.
         ContractError: if inputs or the returned trajectory break the contract.
     """
-    import jax.numpy as jnp
-
     x0 = validate_vector("position0", position0 if position0 is not None else [0, 0, 0], 3, np.float64)
     v0 = validate_vector("velocity0", velocity0 if velocity0 is not None else [0, 0, 0], 3, np.float64)
     q0 = validate_vector("orientation0", orientation0 if orientation0 is not None else [1, 0, 0, 0], 4, np.float64)
@@ -88,13 +110,12 @@ def simulate_sphere(
     if not _sphere.exists:
         raise SphereNotImplemented(f"no sphere module at {SPHERE_PATH}")
 
-    run = _sphere.entry_point(ENTRY_POINT)
-    initial_state = {
-        "x": jnp.asarray(x0),
-        "v": jnp.asarray(v0),
-        "q": jnp.asarray(q0),
-        "omega": jnp.asarray(omega0),
-    }
+    make_state = _required(STATE_FACTORY, _FACTORY_HELP)
+    run = _required(ENTRY_POINT, f"{SPHERE_PATH.name} must define {ENTRY_POINT}(initial_state, times).")
+
+    # Plain lists, not arrays: the student's factory owns every JAX decision,
+    # including dtype. Passing numpy arrays would quietly pick one for them.
+    initial_state = make_state(x0.tolist(), v0.tolist(), q0.tolist(), omega0.tolist())
 
     try:
         history = run(initial_state, times)
@@ -105,11 +126,21 @@ def simulate_sphere(
 
 
 def _to_contract(history, times: np.ndarray, dt: float, duration: float) -> dict:
-    if not isinstance(history, dict) or set(STATE_SHAPES) - set(history):
-        found = sorted(history) if isinstance(history, dict) else type(history).__name__
-        raise ContractError(f"expected a dict with keys {sorted(STATE_SHAPES)}, got {found}")
+    # Read by field name off the instance. dataclasses.fields() works on any
+    # dataclass, so the viewer never needs to import the student's type.
+    if not dataclasses.is_dataclass(history) or isinstance(history, type):
+        extra = " Dict states are no longer accepted." if isinstance(history, dict) else ""
+        raise ContractError(
+            f"{ENTRY_POINT} must return a dataclass instance with fields "
+            f"{sorted(STATE_SHAPES)}, got {type(history).__name__}.{extra}"
+        )
 
-    arrays = {key: np.asarray(history[key], dtype=np.float64) for key in STATE_SHAPES}
+    present = {field.name for field in dataclasses.fields(history)}
+    missing = sorted(set(STATE_SHAPES) - present)
+    if missing:
+        raise ContractError(f"returned {type(history).__name__} is missing field(s) {missing}; found {sorted(present)}")
+
+    arrays = {key: np.asarray(getattr(history, key), dtype=np.float64) for key in STATE_SHAPES}
     rows = arrays["x"].shape[0]
 
     for key, width in STATE_SHAPES.items():
@@ -137,7 +168,8 @@ def _to_contract(history, times: np.ndarray, dt: float, duration: float) -> dict
         "meta": {
             "dt": float(dt),
             "duration": float(duration),
-            "dtype": str(np.asarray(history["x"]).dtype),
+            # Reported from the student's own array, before the float64 cast.
+            "dtype": str(np.asarray(history.x).dtype),
             "includes_initial_state": includes_initial,
             "quaternion_order": "wxyz",
             # "lab" is the viewer's world frame under the student's name for it.

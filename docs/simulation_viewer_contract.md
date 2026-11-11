@@ -197,15 +197,42 @@ viewer's.
 | **Function** | `run_sphere_simulation(initial_state, times)` |
 | **Viewer calls it from** | `viewer/backend/sphere.py` |
 
-State is a dict pytree, mirroring `jax_stuff.py`:
+State is a **pytree-registered dataclass** with four fields:
 
 ```text
-{"x":     (3,) m,                  "v":     (3,) m/s,
- "q":     (4,) unit [w, x, y, z],  "omega": (3,) rad/s, lab frame}
+x      (3,) m                   v      (3,) m/s
+q      (4,) unit [w, x, y, z]   omega  (3,) rad/s, lab frame
 ```
 
-The angular velocity key is `omega`, not `w`, so that it cannot be confused
+The angular velocity field is `omega`, not `w`, so that it cannot be confused
 with the quaternion's scalar component.
+
+The adapter never imports the dataclass. It reads fields off the returned
+instance with `dataclasses.fields`, so the type stays private to
+`sphere_stuff.py` and you can restructure it freely. The *field names* are part
+of the contract, because the adapter has to find `q` to check its norm and map
+each field onto a JSON key; renaming one is still a two-sided change.
+
+#### Who builds the state
+
+The student does. `sphere_stuff.py` must also define:
+
+```python
+make_initial_state(position, velocity, orientation, angular_velocity)
+```
+
+Each argument is a plain `list[float]`, already validated as finite and the
+right length, with `orientation` already checked for unit norm. It returns one
+instance of the state dataclass.
+
+This split exists so that every JAX decision — `jnp.asarray` versus
+`jnp.array`, float32 versus float64, weak typing — belongs to the person whose
+numerics depend on it. If the adapter passed arrays it would be choosing a
+dtype on the student's behalf. Validation stays on the viewer's side so there
+is exactly one place that rejects a bad request, with one wording.
+
+Dict states are **not** accepted. The adapter says so explicitly rather than
+duck-typing both.
 
 Return the same four keys with a leading time axis: `x (N,3)`, `v (N,3)`,
 `q (N,4)`, `omega (N,3)`. The adapter accepts **either** `N == len(times)` or

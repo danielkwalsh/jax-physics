@@ -4,8 +4,10 @@ These assert that the viewer shows the student's real JAX output, unaltered.
 They deliberately do not test the physics itself — that is student-owned.
 """
 
+import dataclasses
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -196,12 +198,26 @@ def test_unimplemented_entry_point_refuses_rather_than_inventing_motion(monkeypa
         raise NotImplementedError("not written yet")
 
     fake = _FakeSphereModule(None)
-    fake.entry_point = lambda name: not_written
+    fake.run = not_written
     monkeypatch.setattr(sphere, "_sphere", fake)
 
     assert sphere.is_implemented() is False
     with pytest.raises(sphere.SphereNotImplemented):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
+
+
+@dataclass
+class _FakeState:
+    """Stands in for the student's registered dataclass.
+
+    Deliberately not registered with JAX: the adapter reads it with
+    `dataclasses.fields`, so it must work on any plain dataclass.
+    """
+
+    x: object
+    v: object
+    q: object
+    omega: object
 
 
 class _FakeSphereModule:
@@ -210,20 +226,29 @@ class _FakeSphereModule:
     def __init__(self, result):
         self.result = result
         self.exists = True
+        self.run = lambda initial_state, times: self.result
+        self.factory_calls = []
+
+    def _make_initial_state(self, position, velocity, orientation, angular_velocity):
+        self.factory_calls.append((position, velocity, orientation, angular_velocity))
+        return _FakeState(position, velocity, orientation, angular_velocity)
 
     def entry_point(self, name):
-        assert name == sphere.ENTRY_POINT
-        return lambda initial_state, times: self.result
+        if name == sphere.STATE_FACTORY:
+            return self._make_initial_state
+        if name == sphere.ENTRY_POINT:
+            return self.run
+        raise AttributeError(f"unexpected entry point {name!r}")
 
 
 def _sphere_history(rows, quaternion=None):
     quaternion = quaternion if quaternion is not None else np.tile([1.0, 0, 0, 0], (rows, 1))
-    return {
-        "x": np.zeros((rows, 3)),
-        "v": np.zeros((rows, 3)),
-        "q": quaternion,
-        "omega": np.zeros((rows, 3)),
-    }
+    return _FakeState(
+        x=np.zeros((rows, 3)),
+        v=np.zeros((rows, 3)),
+        q=quaternion,
+        omega=np.zeros((rows, 3)),
+    )
 
 
 @pytest.mark.parametrize(("rows", "includes_initial"), [(100, True), (99, False)])
@@ -241,7 +266,7 @@ def test_sphere_accepts_both_trajectory_length_conventions(monkeypatch, rows, in
 
 def test_sphere_rejects_a_wrong_shape(monkeypatch):
     bad = _sphere_history(99)
-    bad["q"] = np.zeros((99, 3))
+    bad.q = np.zeros((99, 3))
     monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(bad))
     with pytest.raises(ContractError, match="q has shape"):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
@@ -257,6 +282,60 @@ def test_sphere_rejects_quaternion_drift_instead_of_renormalising(monkeypatch):
 def test_sphere_rejects_a_non_unit_initial_orientation():
     with pytest.raises(ContractError, match="unit quaternion"):
         sphere.simulate_sphere(orientation0=[1.0, 1.0, 0.0, 0.0], duration=1.0, dt=0.01)
+
+
+def test_sphere_rejects_a_dict_state(monkeypatch):
+    """The dict representation was replaced, not deprecated."""
+    as_dict = dataclasses.asdict(_sphere_history(99))
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(as_dict))
+    with pytest.raises(ContractError, match="no longer accepted"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
+
+
+def test_sphere_reports_a_missing_field_by_name(monkeypatch):
+    @dataclass
+    class Partial:
+        x: object
+        v: object
+        q: object
+
+    rows = 99
+    partial = Partial(np.zeros((rows, 3)), np.zeros((rows, 3)), np.tile([1.0, 0, 0, 0], (rows, 1)))
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(partial))
+    with pytest.raises(ContractError, match=r"missing field\(s\) \['omega'\]"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
+
+
+def test_the_student_builds_the_state_not_the_adapter(monkeypatch):
+    """The adapter hands over validated plain floats and nothing more.
+
+    Passing arrays would silently choose a dtype on the student's behalf,
+    which is the decision this split exists to leave with them.
+    """
+    fake = _FakeSphereModule(_sphere_history(99))
+    monkeypatch.setattr(sphere, "_sphere", fake)
+    sphere.simulate_sphere(position0=[1.0, 2.0, 3.0], orientation0=[1.0, 0.0, 0.0, 0.0], duration=1.0, dt=0.01)
+
+    assert len(fake.factory_calls) == 1, "the adapter must call make_initial_state exactly once"
+    position, _velocity, orientation, _omega = fake.factory_calls[0]
+    assert position == [1.0, 2.0, 3.0]
+    assert len(orientation) == 4
+    for component in (*position, *orientation):
+        assert type(component) is float, "the factory must receive plain floats, not numpy scalars"
+
+
+def test_a_missing_state_factory_explains_what_to_write(monkeypatch):
+    class NoFactory(_FakeSphereModule):
+        def entry_point(self, name):
+            if name == sphere.STATE_FACTORY:
+                raise AttributeError(
+                    f"sphere_stuff.py must define a callable `{name}`; found ['run_sphere_simulation']"
+                )
+            return self.run
+
+    monkeypatch.setattr(sphere, "_sphere", NoFactory(_sphere_history(99)))
+    with pytest.raises(ContractError, match="make_initial_state"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 
 def test_no_javascript_physics_model_exists():
