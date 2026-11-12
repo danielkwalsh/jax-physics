@@ -85,8 +85,30 @@ def q_mult(a, b):
 def quat_dot_from_omega(quat, omega):
     return 0.5*q_mult(jnp.concatenate([jnp.zeros((1,)), omega], axis=0), quat)
 
+
+def get_turntable_velocity_under_ball(state, params):
+    ball_contact_radius_vector = state.ball_position.at[3].set(0.0)
+    turntable_omega_vec = jnp.array([0.0, 0.0, params.turntable_angular_velocity])
+    return  jnp.cross(turntable_omega_vec, ball_contact_radius_vector)
+
+def compute_ball_angular_velocity(state, params):
+    # v = omega x r
+    # r x v = r x (omega x r) = omega (r^2) - r*(0)
+    # omega = r x v / r^2
+    r_vec = jnp.array([0, 0, -params.ball_radius])
+    r = params.ball_radius
+    v_vec = get_turntable_velocity_under_ball(state, params)
+    return jnp.cross(r_vec, v_vec) / r**2
+
 def state_derivative(state, time, params, inputs):
-    return TurntableState(ball_position=state.ball_velocity, ball_velocity=0.0, ball_orientation=quat_dot_from_omega(state.ball_orientation, state.ball_angular_velocity), ball_angular_velocity=0.0, turntable_angle=params.turntable_angular_velocity)
+    ball_velocity = state.ball_velocity
+    ball_angular_velocity = compute_ball_angular_velocity(state, params)
+    ball_acceleration = 0.0
+    ball_quaternion_dot = quat_dot_from_omega(state.ball_orientation, ball_angular_velocity)
+    ball_angular_velocity = 0.0
+    turntable_angular_velocity = params.turntable_angular_velocity
+
+    return TurntableState(ball_position=ball_velocity, ball_velocity=ball_acceleration, ball_orientation=ball_quaternion_dot, ball_angular_velocity=ball_angular_velocity, turntable_angle=turntable_angular_velocity)
 
 def sphere_step(state, time, next_time, params, inputs):
     dt = next_time - time
