@@ -19,6 +19,7 @@ from viewer.backend.contract import (
     build_times,
     check_finite,
     check_sample_times,
+    validate_positive_scalar,
     validate_vector,
 )
 from viewer.backend.loader import StudentModule
@@ -31,6 +32,11 @@ ENTRY_POINT = "run_sphere_simulation"
 #: validates, then calls this. Dotted, so an alternative constructor on the
 #: state class works as well as a module-level function.
 STATE_FACTORY = "SphereState.from_components"
+
+#: Fixed properties of the model, as opposed to what evolves. Built once and
+#: passed alongside the state rather than carried through the scan, so the
+#: integrator's carry stays exactly the quantities that change.
+PARAMS_FACTORY = "SphereParams.from_components"
 
 #: Quaternion integration drifts off the unit sphere; renormalising is the
 #: student's job. We reject rather than silently fix, but allow honest drift.
@@ -51,6 +57,13 @@ _FACTORY_HELP = (
     f"{sorted(STATE_SHAPES)}. The adapter validates the numbers but deliberately "
     f"does not build the state: the dtype and array choices are yours. "
     f"To use a different name, change STATE_FACTORY in viewer/backend/sphere.py."
+)
+
+_PARAMS_HELP = (
+    f"{SPHERE_PATH.name} must define {PARAMS_FACTORY}(radius), taking a plain "
+    f"float in metres. The adapter checks it is positive and finite, then hands "
+    f"it over; whether it becomes a traced leaf or a static field is your call. "
+    f"To use a different name, change PARAMS_FACTORY in viewer/backend/sphere.py."
 )
 
 
@@ -89,6 +102,7 @@ def simulate_sphere(
     angular_velocity0: list[float] | None = None,
     duration: float = 10.0,
     dt: float = 0.01,
+    radius: float = 0.5,
 ) -> dict:
     """Run the student's sphere model and return contract-shaped plain data.
 
@@ -107,27 +121,30 @@ def simulate_sphere(
     if abs(norm - 1.0) > 1e-6:
         raise ContractError(f"orientation0 must be a unit quaternion [w,x,y,z], |q| = {norm:.9f}")
 
+    sphere_radius = validate_positive_scalar("radius", radius)
     times = build_times(duration, dt)
 
     if not _sphere.exists:
         raise SphereNotImplemented(f"no sphere module at {SPHERE_PATH}")
 
     make_state = _required(STATE_FACTORY, _FACTORY_HELP)
-    run = _required(ENTRY_POINT, f"{SPHERE_PATH.name} must define {ENTRY_POINT}(initial_state, times).")
+    make_params = _required(PARAMS_FACTORY, _PARAMS_HELP)
+    run = _required(ENTRY_POINT, f"{SPHERE_PATH.name} must define {ENTRY_POINT}(initial_state, params, times).")
 
-    # Plain lists, not arrays: the student's factory owns every JAX decision,
-    # including dtype. Passing numpy arrays would quietly pick one for them.
+    # Plain floats and lists, not arrays: the student's factories own every JAX
+    # decision, including dtype. Passing numpy arrays would quietly pick one.
     initial_state = make_state(x0.tolist(), v0.tolist(), q0.tolist(), omega0.tolist())
+    params = make_params(sphere_radius)
 
     try:
-        history = run(initial_state, times)
+        history = run(initial_state, params, times)
     except NotImplementedError as error:
         raise SphereNotImplemented(str(error)) from error
 
-    return _to_contract(history, times, dt, duration)
+    return _to_contract(history, times, dt, duration, sphere_radius)
 
 
-def _to_contract(history, times: np.ndarray, dt: float, duration: float) -> dict:
+def _to_contract(history, times: np.ndarray, dt: float, duration: float, radius: float) -> dict:
     # Read by field name off the instance. dataclasses.fields() works on any
     # dataclass, so the viewer never needs to import the student's type.
     if not dataclasses.is_dataclass(history) or isinstance(history, type):
@@ -170,6 +187,9 @@ def _to_contract(history, times: np.ndarray, dt: float, duration: float) -> dict
         "meta": {
             "dt": float(dt),
             "duration": float(duration),
+            # Echoed back so the renderer draws the sphere at the size the
+            # model was given, instead of a constant chosen to look right.
+            "radius": float(radius),
             # Reported from the student's own array, before the float64 cast.
             "dtype": str(np.asarray(history.x).dtype),
             "includes_initial_state": includes_initial,

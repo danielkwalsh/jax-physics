@@ -1,13 +1,23 @@
 /** Shared Three.js setup, reused by both views.
  *
- *  Three.js and our physics convention agree: right-handed, +x right, +y up,
- *  +z toward the viewer. No axis swap or sign flip is applied anywhere, so a
- *  physics position [x,y,z] is placed at Three.js (x,y,z) unchanged. Only a
- *  uniform metres-to-scene scale is used, and that is display-only.
+ *  Right-handed lab frame with +z up, the physics convention rather than the
+ *  graphics one. Three.js defaults to +y up, so this file sets `camera.up`
+ *  and rotates the ground grid. That is the ENTIRE divergence: `camera.up` is
+ *  a supported Three.js setting that OrbitControls honours, and GridHelper is
+ *  a decoration that is always built in its own XZ plane and rotated into
+ *  place.
+ *
+ *  No axis swap or sign flip is applied to any data. A physics position
+ *  [x,y,z] is still placed at Three.js (x,y,z) unchanged; only the camera's
+ *  idea of "up" differs. Anything that permuted components would be a bug,
+ *  not a convention.
  */
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+
+/** Lab-frame vertical. The single place the viewer states which axis is up. */
+export const UP = new THREE.Vector3(0, 0, 1);
 
 export interface Stage {
   scene: THREE.Scene;
@@ -30,18 +40,22 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   scene.background = new THREE.Color(0x0f1117);
 
   const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
-  camera.position.set(3, 2, 4);
+  // Set before OrbitControls is constructed so its first update agrees.
+  camera.up.copy(UP);
+  camera.position.set(3, -4, 2);
 
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
 
   scene.add(new THREE.AmbientLight(0xffffff, 0.6));
   const key = new THREE.DirectionalLight(0xffffff, 1.1);
-  key.position.set(4, 6, 5);
+  key.position.set(4, -5, 6);
   scene.add(key);
 
   // Reference frame: ground grid plus world axes at the origin.
+  // GridHelper only ever builds in its own XZ plane, so rotate it into x-y.
   const grid = new THREE.GridHelper(10, 20, 0x3a4255, 0x232838);
+  grid.rotation.x = Math.PI / 2;
   (grid.material as THREE.Material).transparent = true;
   (grid.material as THREE.Material).opacity = 0.5;
   scene.add(grid);
@@ -76,7 +90,8 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     frameTo(radius: number) {
       const r = Math.max(radius, 0.5);
       const distance = (r * 2.4) / Math.tan((camera.fov * Math.PI) / 360);
-      camera.position.set(distance * 0.55, distance * 0.42, distance * 0.72);
+      // Three-quarter view from in front (-y) and above (+z), since z is up.
+      camera.position.set(distance * 0.55, distance * -0.72, distance * 0.42);
       controls.target.set(0, 0, 0);
       camera.near = Math.max(0.01, distance / 1000);
       camera.far = distance * 20;

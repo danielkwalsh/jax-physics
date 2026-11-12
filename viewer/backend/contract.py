@@ -30,6 +30,19 @@ def validate_vector(name: str, value, length: int = SPATIAL_DIM, dtype=np.float3
     return array
 
 
+def validate_positive_scalar(name: str, value) -> float:
+    """A finite, strictly positive scalar, or raise."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise ContractError(f"{name} must be a number, got {value!r}") from error
+    if not np.isfinite(number):
+        raise ContractError(f"{name} must be finite, got {number}")
+    if number <= 0:
+        raise ContractError(f"{name} must be positive, got {number}")
+    return number
+
+
 def build_times(duration: float, dt: float) -> np.ndarray:
     """Assemble the time grid exactly as the student's script does."""
     if not np.isfinite(duration) or duration <= 0:

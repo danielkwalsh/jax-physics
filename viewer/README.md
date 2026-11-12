@@ -116,7 +116,7 @@ and it is not an integration method.
 
 ## Coordinates and quaternions
 
-Right-handed lab frame, **+x right, +y up, +z toward you**; metres, m/s,
+Right-handed lab frame, **+z up, +x right, +y into the screen**; metres, m/s,
 radians, seconds. Three.js uses the same convention, so positions pass through
 unchanged — only a camera framing scale is applied. "Lab" and "world" name the
 same fixed frame; the physics uses the first, the renderer the second.

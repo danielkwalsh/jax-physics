@@ -31,7 +31,7 @@ export class SphereView {
   private trajectory: SphereTrajectory | null = null;
   private clock: PlaybackClock | null = null;
 
-  private readonly position = vectorField("initial position x₀ (m)", [0, 0.6, 0]);
+  private readonly position = vectorField("initial position x₀ (m)", [0, 0, 0.6]);
   private readonly velocity = vectorField("initial velocity v₀ (m/s)", [0, 0, 0]);
   private readonly quaternion = vectorField("initial orientation q₀ [w, x, y, z]", [1, 0, 0, 0], 0.05);
   // Lab frame, rad/s. A nonzero value here is what makes the sphere spin:
@@ -39,6 +39,10 @@ export class SphereView {
   private readonly omega = vectorField("initial angular velocity ω₀ (rad/s, lab)", [0, 0, 2], 0.1);
   private readonly duration = scalarField("duration (s)", 10, 0.5, 0.1);
   private readonly dt = scalarField("integration dt (s)", 0.01, 0.001, 0.0001);
+  // A fixed model parameter, not state: it goes to SphereParams, and the
+  // value the backend echoes back is what the sphere is drawn at.
+  private readonly radius = scalarField("radius (m)", 0.5, 0.05, 0.01);
+  private renderRadius = 0.5;
   private readonly speedInput = el("input", {
     type: "range", min: "0.1", max: "3", step: "0.1", value: "1",
   });
@@ -63,6 +67,7 @@ export class SphereView {
       this.omega.row,
       this.duration.row,
       this.dt.row,
+      this.radius.row,
       el("label", { class: "field" }, [el("span", {}, ["playback speed"]), this.speedInput]),
       el("div", { class: "buttons" }, [
         button("Run simulation", () => void this.attemptSimulate()),
@@ -80,7 +85,8 @@ export class SphereView {
       this.status,
       el("h3", {}, ["Conventions"]),
       el("ul", { class: "conventions" }, [
-        el("li", {}, ["lab frame right-handed, +x right, +y up, +z toward you"]),
+        el("li", {}, ["lab frame right-handed, +z up, +x right, +y into the screen"]),
+        el("li", {}, ["+z up is the physics convention; Three.js defaults to +y and is reconfigured"]),
         el("li", {}, ["quaternion [w, x, y, z], unit norm, body → lab (active)"]),
         el("li", {}, ["angular velocity in the lab frame, rad/s"]),
         el("li", {}, ["“lab” is the fixed frame the scene is drawn in; the renderer calls it “world”"]),
@@ -94,15 +100,22 @@ export class SphereView {
 
   private build(): void {
     this.stage.clearContent();
-    // Asymmetric markings so any change in orientation is obvious.
+    // Checkerboard so any change in orientation is obvious.
     this.sphere = new THREE.Mesh(
-      new THREE.SphereGeometry(0.6, 64, 48),
-      new THREE.MeshStandardMaterial({ map: asymmetricTexture(), roughness: 0.55 }),
+      new THREE.SphereGeometry(this.renderRadius, 64, 48),
+      new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.55 }),
     );
     // Body axes, so the body frame is visible against the fixed lab axes.
-    this.sphere.add(new THREE.AxesHelper(0.95));
+    this.sphere.add(new THREE.AxesHelper(this.renderRadius * 1.6));
     this.stage.content.add(this.sphere);
-    this.stage.frameTo(1.4);
+    this.stage.frameTo(this.renderRadius * 2.4);
+  }
+
+  /** Adopt a new drawn size. Callers that rebuild anyway pass rebuild=false. */
+  private setRenderRadius(radius: number, rebuild = true): void {
+    if (!Number.isFinite(radius) || radius <= 0 || radius === this.renderRadius) return;
+    this.renderRadius = radius;
+    if (rebuild) this.build();
   }
 
   private readQuaternion(): QuatWXYZ {
@@ -113,6 +126,8 @@ export class SphereView {
   private applyPose(): void {
     if (!this.sphere) return;
     try {
+      // Preview the radius too, so the field is not inert until a run.
+      this.setRenderRadius(this.radius.read());
       const q = this.readQuaternion();
       const p = this.position.read();
       this.sphere.position.set(p[0], p[1], p[2]);
@@ -153,6 +168,7 @@ export class SphereView {
           angular_velocity0: this.omega.read(),
           duration: this.duration.read(),
           dt: this.dt.read(),
+          radius: this.radius.read(),
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -183,6 +199,8 @@ export class SphereView {
         meta: body.meta,
       } as Trajectory);
       this.clock.speed = Number(this.speedInput.value);
+      // Draw at the radius the model actually ran with, not the input field.
+      this.setRenderRadius(body.meta?.radius ?? this.radius.read(), false);
       this.drawPath(body.positions);
       this.playButton.disabled = false;
       this.playButton.textContent = "Start";
@@ -265,8 +283,8 @@ export class SphereView {
   /** The path the sphere's centre travels, so translation is readable. */
   private drawPath(positions: Vec3[]): void {
     this.build();
-    let radius = 1;
-    for (const p of positions) radius = Math.max(radius, Math.hypot(p[0], p[1], p[2]));
+    let extent = this.renderRadius;
+    for (const p of positions) extent = Math.max(extent, Math.hypot(p[0], p[1], p[2]));
     if (positions.length > 1) {
       this.stage.content.add(
         new THREE.Line(
@@ -275,7 +293,7 @@ export class SphereView {
         ),
       );
     }
-    this.stage.frameTo(radius + 0.8);
+    this.stage.frameTo(extent + this.renderRadius * 1.6);
   }
 
   private setStatus(text: string, kind: "ok" | "busy" | "error"): void {
@@ -288,33 +306,40 @@ export class SphereView {
   }
 }
 
-/** Four coloured quadrants plus a dot grid, so rotation is unmistakable. */
-function asymmetricTexture(): THREE.CanvasTexture {
-  const size = 512;
+/** Squares around the equator. Even, so the wrap seam lands on a cell edge. */
+const CHECKER_COLUMNS = 16;
+/** Squares pole to pole. Even, so the equator lands on a cell edge too. */
+const CHECKER_ROWS = 8;
+
+/** Black and white checkerboard, so rotation reads off the moving cells.
+ *
+ *  An even count in each direction matters: SphereGeometry's u wraps once
+ *  around, so an odd column count would butt two same-coloured cells together
+ *  at the seam and leave a visible stripe.
+ *
+ *  A checkerboard is rotationally symmetric in a way the old four-colour
+ *  texture was not — a turn of two cells about the polar axis looks identical
+ *  to no turn at all. The body AxesHelper is what keeps absolute orientation
+ *  unambiguous.
+ */
+function checkerTexture(): THREE.CanvasTexture {
+  const cell = 64;
   const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size / 2;
+  canvas.width = CHECKER_COLUMNS * cell;
+  canvas.height = CHECKER_ROWS * cell;
   const ctx = canvas.getContext("2d")!;
 
-  const bands = ["#2b3550", "#c2604a", "#3f7f6a", "#b9a14e"];
-  bands.forEach((colour, i) => {
-    ctx.fillStyle = colour;
-    ctx.fillRect((i * size) / 4, 0, size / 4, size / 2);
-  });
+  for (let row = 0; row < CHECKER_ROWS; row++) {
+    for (let column = 0; column < CHECKER_COLUMNS; column++) {
+      ctx.fillStyle = (row + column) % 2 === 0 ? "#f4f6fa" : "#15181f";
+      ctx.fillRect(column * cell, row * cell, cell, cell);
+    }
+  }
 
-  ctx.fillStyle = "#f2f4f8";
-  ctx.font = "bold 92px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("+Z", size * 0.125, size * 0.25);
-  ctx.fillText("+X", size * 0.375, size * 0.25);
-  ctx.fillText("−Z", size * 0.625, size * 0.25);
-  ctx.fillText("−X", size * 0.875, size * 0.25);
-
-  // Single white cap marker so the poles are distinguishable too.
-  ctx.beginPath();
-  ctx.arc(size * 0.5, 18, 26, 0, Math.PI * 2);
-  ctx.fill();
-
-  return new THREE.CanvasTexture(canvas);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  // Crisp cell edges: smoothing a hard-edged checker only muddies it.
+  texture.magFilter = THREE.NearestFilter;
+  texture.anisotropy = 8;
+  return texture;
 }

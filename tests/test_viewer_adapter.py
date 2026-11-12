@@ -216,7 +216,7 @@ def test_sphere_physics_lives_in_the_student_directory():
 def test_unimplemented_entry_point_refuses_rather_than_inventing_motion(monkeypatch):
     """A NotImplementedError must surface as a refusal, never as fake data."""
 
-    def not_written(initial_state, times):
+    def not_written(initial_state, params, times):
         raise NotImplementedError("not written yet")
 
     fake = _FakeSphereModule(None)
@@ -242,22 +242,34 @@ class _FakeState:
     omega: object
 
 
+@dataclass
+class _FakeParams:
+    radius: object
+
+
 class _FakeSphereModule:
     """Stands in for the student's module so the adapter can be tested."""
 
     def __init__(self, result):
         self.result = result
         self.exists = True
-        self.run = lambda initial_state, times: self.result
+        self.run = lambda initial_state, params, times: self.result
         self.factory_calls = []
+        self.params_calls = []
 
     def _make_initial_state(self, position, velocity, orientation, angular_velocity):
         self.factory_calls.append((position, velocity, orientation, angular_velocity))
         return _FakeState(position, velocity, orientation, angular_velocity)
 
+    def _make_params(self, radius):
+        self.params_calls.append(radius)
+        return _FakeParams(radius)
+
     def entry_point(self, name):
         if name == sphere.STATE_FACTORY:
             return self._make_initial_state
+        if name == sphere.PARAMS_FACTORY:
+            return self._make_params
         if name == sphere.ENTRY_POINT:
             return self.run
         raise AttributeError(f"unexpected entry point {name!r}")
@@ -344,6 +356,36 @@ def test_the_student_builds_the_state_not_the_adapter(monkeypatch):
     assert len(orientation) == 4
     for component in (*position, *orientation):
         assert type(component) is float, "the factory must receive plain floats, not numpy scalars"
+
+
+def test_params_reach_the_student_as_a_plain_float(monkeypatch):
+    """Radius is a model parameter, so it goes through SphereParams, not the state."""
+    fake = _FakeSphereModule(_sphere_history(99))
+    monkeypatch.setattr(sphere, "_sphere", fake)
+    result = sphere.simulate_sphere(duration=1.0, dt=0.01, radius=0.25)
+
+    assert fake.params_calls == [0.25]
+    assert type(fake.params_calls[0]) is float, "the factory must choose its own array type"
+    assert result["meta"]["radius"] == 0.25, "the renderer draws the radius the model ran with"
+    assert "radius" not in result, "a parameter is not part of the trajectory"
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
+def test_sphere_rejects_a_nonphysical_radius(bad):
+    with pytest.raises(ContractError, match="radius must be"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01, radius=bad)
+
+
+def test_a_missing_params_factory_explains_what_to_write(monkeypatch):
+    class NoParams(_FakeSphereModule):
+        def entry_point(self, name):
+            if name == sphere.PARAMS_FACTORY:
+                raise AttributeError("sphere_stuff.py must define `SphereParams`; found []")
+            return super().entry_point(name)
+
+    monkeypatch.setattr(sphere, "_sphere", NoParams(_sphere_history(99)))
+    with pytest.raises(ContractError, match=sphere.PARAMS_FACTORY):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 
 def test_a_missing_state_factory_explains_what_to_write(monkeypatch):

@@ -97,7 +97,7 @@ Plotly silently truncates, so every plotted point is labelled one step early.
 
 ## 5. Coordinates, time, and units
 
-World frame is right-handed: **+x right, +y up, +z toward the viewer**.
+World frame is right-handed: **+z up, +x right, +y into the screen**.
 Positions in metres, velocities in m/s, angles in radians, time in seconds.
 
 Three.js uses the same right-handed, y-up convention, so the oscillator needs
@@ -172,7 +172,7 @@ The viewer does not damp, clamp, or renormalise it.
 
 Conventions adopted for the rigid-sphere model:
 
-- **Lab frame** as §5, right-handed, y up. "Lab" is the student's name for the
+- **Lab frame** as §5, right-handed, z up. "Lab" is the student's name for the
   fixed frame the viewer's own code calls "world" — one frame, two names.
 - Quaternion ordering **`[w, x, y, z]`**, unit norm.
 - Active rotation, **body frame → lab frame**.
@@ -194,7 +194,7 @@ viewer's.
 | | |
 | --- | --- |
 | **You write** | `src/jax_physics/sphere_stuff.py` |
-| **Function** | `run_sphere_simulation(initial_state, times)` |
+| **Function** | `run_sphere_simulation(initial_state, params, times)` |
 | **Viewer calls it from** | `viewer/backend/sphere.py` |
 
 State is a **pytree-registered dataclass** with four fields:
@@ -218,7 +218,7 @@ each field onto a JSON key; renaming one is still a two-sided change.
 The student does. `sphere_stuff.py` must also define:
 
 ```python
-make_initial_state(position, velocity, orientation, angular_velocity)
+SphereState.from_components(position, velocity, orientation, angular_velocity)
 ```
 
 Each argument is a plain `list[float]`, already validated as finite and the
@@ -233,6 +233,28 @@ is exactly one place that rejects a bad request, with one wording.
 
 Dict states are **not** accepted. The adapter says so explicitly rather than
 duck-typing both.
+
+#### Fixed parameters
+
+Quantities that do not evolve travel separately, so the integrator's carry
+holds only what changes:
+
+```python
+SphereParams.from_components(radius)
+```
+
+`radius` arrives as a plain positive float in metres, validated the same way.
+Whether it becomes a traced leaf or a static field is the student's choice.
+
+Keeping parameters out of the state is not a style preference. `lax.scan`
+stacks every leaf of its output, so a parameter living on the state would come
+back as `(N,)` identical copies, and a `tree.map` Euler step would happily
+integrate it.
+
+The adapter echoes `radius` back in `meta`, and the view draws the sphere at
+that size. This is the one case where a physical parameter and a rendering
+quantity are the same number; the value still originates in the simulation
+request, never in the renderer.
 
 Return the same four keys with a leading time axis: `x (N,3)`, `v (N,3)`,
 `q (N,4)`, `omega (N,3)`. The adapter accepts **either** `N == len(times)` or

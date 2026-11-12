@@ -56,6 +56,14 @@ class SphereState:
         return dataclasses.replace(self, q=q_normalized)
 
 
+@dataclass(frozen=True)
+class SphereParams:
+    radius: jax.Array
+
+    @classmethod
+    def from_components(cls, radius):
+        return cls(radius=radius)
+
 def q_mult(a, b):
     a0, av = a[0], a[1:]
     b0, bv = b[0], b[1:]
@@ -75,7 +83,7 @@ def sphere_step(state, time, next_time):
     next_state = jax.tree.map(lambda s, ds: s + ds*dt, state, state_derivative(state, time))
     return next_state.normalized()
 
-def run_sphere_simulation(initial_state, times):
+def run_sphere_simulation(initial_state, params, times):
     """Integrate the sphere from initial_state over times.
 
     Args:

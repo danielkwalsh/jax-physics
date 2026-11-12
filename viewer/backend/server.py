@@ -70,10 +70,13 @@ class SphereRequest(BaseModel):
     velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
     # Unit quaternion [w, x, y, z], body frame -> lab frame.
     orientation0: list[float] = Field(default=[1.0, 0.0, 0.0, 0.0], min_length=4, max_length=4)
-    # Body-frame angular velocity, rad/s.
+    # Lab-frame angular velocity, rad/s.
     angular_velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
     duration: float = Field(default=10.0, gt=0)
     dt: float = Field(default=0.01, gt=0)
+    # A fixed property of the model rather than part of the state, so it goes
+    # to SphereParams. Also sets the drawn size, via meta.radius in the reply.
+    radius: float = Field(default=0.5, gt=0)
 
 
 @app.post("/api/sphere")
