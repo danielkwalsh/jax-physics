@@ -236,15 +236,23 @@ class _FakeState:
     `dataclasses.fields`, so it must work on any plain dataclass.
     """
 
-    x: object
-    v: object
-    q: object
-    omega: object
+    ball_position: object
+    ball_velocity: object
+    ball_orientation: object
+    ball_angular_velocity: object
+    turntable_angle: object
 
 
 @dataclass
 class _FakeParams:
-    radius: object
+    ball_radius: object
+    turntable_radius: object
+    turntable_thickness: object
+    turntable_angular_velocity: object
+
+    @property
+    def turntable_position(self):
+        return [0.0, 0.0, -self.turntable_thickness / 2]
 
 
 class _FakeSphereModule:
@@ -257,13 +265,13 @@ class _FakeSphereModule:
         self.factory_calls = []
         self.params_calls = []
 
-    def _make_initial_state(self, position, velocity, orientation, angular_velocity):
-        self.factory_calls.append((position, velocity, orientation, angular_velocity))
-        return _FakeState(position, velocity, orientation, angular_velocity)
+    def _make_initial_state(self, position, velocity, orientation, angular_velocity, turntable_angle):
+        self.factory_calls.append((position, velocity, orientation, angular_velocity, turntable_angle))
+        return _FakeState(position, velocity, orientation, angular_velocity, turntable_angle)
 
-    def _make_params(self, radius):
-        self.params_calls.append(radius)
-        return _FakeParams(radius)
+    def _make_params(self, *args):
+        self.params_calls.append(args)
+        return _FakeParams(*args)
 
     def entry_point(self, name):
         if name == sphere.STATE_FACTORY:
@@ -278,10 +286,11 @@ class _FakeSphereModule:
 def _sphere_history(rows, quaternion=None):
     quaternion = quaternion if quaternion is not None else np.tile([1.0, 0, 0, 0], (rows, 1))
     return _FakeState(
-        x=np.zeros((rows, 3)),
-        v=np.zeros((rows, 3)),
-        q=quaternion,
-        omega=np.zeros((rows, 3)),
+        ball_position=np.zeros((rows, 3)),
+        ball_velocity=np.zeros((rows, 3)),
+        ball_orientation=quaternion,
+        ball_angular_velocity=np.zeros((rows, 3)),
+        turntable_angle=np.zeros(rows),
     )
 
 
@@ -291,7 +300,8 @@ def test_sphere_accepts_both_trajectory_length_conventions(monkeypatch, rows, in
     result = sphere.simulate_sphere(duration=1.0, dt=0.01)
 
     assert len(result["times"]) == rows
-    assert np.array(result["orientations"]).shape == (rows, 4)
+    assert np.array(result["ball_orientations"]).shape == (rows, 4)
+    assert np.array(result["turntable_angles"]).shape == (rows,), "a scalar quantity stacks to (N,)"
     assert result["meta"]["includes_initial_state"] is includes_initial
     assert result["meta"]["quaternion_order"] == "wxyz"
     assert result["meta"]["angular_velocity_frame"] == "lab"
@@ -300,9 +310,9 @@ def test_sphere_accepts_both_trajectory_length_conventions(monkeypatch, rows, in
 
 def test_sphere_rejects_a_wrong_shape(monkeypatch):
     bad = _sphere_history(99)
-    bad.q = np.zeros((99, 3))
+    bad.ball_orientation = np.zeros((99, 3))
     monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(bad))
-    with pytest.raises(ContractError, match="q has shape"):
+    with pytest.raises(ContractError, match="ball_orientation has shape"):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 
@@ -326,17 +336,83 @@ def test_sphere_rejects_a_dict_state(monkeypatch):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 
+def test_a_contract_quantity_may_be_a_property(monkeypatch):
+    """Derived quantities need not be stored. Leaves are the independent ones."""
+
+    @dataclass
+    class Derived:
+        ball_position: object
+        ball_velocity: object
+        ball_orientation: object
+        turntable_angle: object
+
+        @property
+        def ball_angular_velocity(self):
+            return np.zeros((self.ball_position.shape[0], 3))
+
+    rows = 99
+    history = Derived(np.zeros((rows, 3)), np.zeros((rows, 3)), np.tile([1.0, 0, 0, 0], (rows, 1)), np.zeros(rows))
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(history))
+
+    result = sphere.simulate_sphere(duration=1.0, dt=0.01)
+    assert np.array(result["ball_angular_velocities"]).shape == (rows, 3)
+
+
+def test_a_raising_property_is_blamed_not_reported_as_missing(monkeypatch):
+    """hasattr() swallows AttributeError, which would misdiagnose a typo.
+
+    A property whose body raises AttributeError must not be reported as a
+    property the student forgot to write.
+    """
+
+    class Broken(_FakeParams):
+        @property
+        def turntable_position(self):
+            raise AttributeError("module 'jax' has no attribute 'array'")
+
+    fake = _FakeSphereModule(_sphere_history(99))
+    fake._make_params = lambda *args: Broken(*args)
+    monkeypatch.setattr(sphere, "_sphere", fake)
+
+    with pytest.raises(ContractError) as caught:
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
+    assert "has no attribute 'array'" in str(caught.value), "the real cause must survive"
+    assert "must expose" not in str(caught.value), "it exists; do not tell them to write it"
+
+
+def test_a_property_of_the_wrong_shape_is_still_rejected(monkeypatch):
+    """Relaxing *where* a quantity comes from must not relax what it must be."""
+
+    @dataclass
+    class BadDerived:
+        ball_position: object
+        ball_velocity: object
+        ball_orientation: object
+        turntable_angle: object
+
+        @property
+        def ball_angular_velocity(self):
+            return np.zeros((self.ball_position.shape[0], 2))
+
+    rows = 99
+    history = BadDerived(np.zeros((rows, 3)), np.zeros((rows, 3)), np.tile([1.0, 0, 0, 0], (rows, 1)), np.zeros(rows))
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(history))
+
+    with pytest.raises(ContractError, match="ball_angular_velocity has shape"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01)
+
+
 def test_sphere_reports_a_missing_field_by_name(monkeypatch):
     @dataclass
     class Partial:
-        x: object
-        v: object
-        q: object
+        ball_position: object
+        ball_velocity: object
+        ball_orientation: object
 
     rows = 99
     partial = Partial(np.zeros((rows, 3)), np.zeros((rows, 3)), np.tile([1.0, 0, 0, 0], (rows, 1)))
     monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(partial))
-    with pytest.raises(ContractError, match=r"missing field\(s\) \['omega'\]"):
+    with pytest.raises(ContractError, match=r"missing \['ball_angular_velocity', 'turntable_angle'\]"):
         sphere.simulate_sphere(duration=1.0, dt=0.01)
 
 
@@ -350,8 +426,8 @@ def test_the_student_builds_the_state_not_the_adapter(monkeypatch):
     monkeypatch.setattr(sphere, "_sphere", fake)
     sphere.simulate_sphere(position0=[1.0, 2.0, 3.0], orientation0=[1.0, 0.0, 0.0, 0.0], duration=1.0, dt=0.01)
 
-    assert len(fake.factory_calls) == 1, "the adapter must call make_initial_state exactly once"
-    position, _velocity, orientation, _omega = fake.factory_calls[0]
+    assert len(fake.factory_calls) == 1, "the adapter must call the state factory exactly once"
+    position, _velocity, orientation, _omega, _angle = fake.factory_calls[0]
     assert position == [1.0, 2.0, 3.0]
     assert len(orientation) == 4
     for component in (*position, *orientation):
@@ -362,18 +438,38 @@ def test_params_reach_the_student_as_a_plain_float(monkeypatch):
     """Radius is a model parameter, so it goes through SphereParams, not the state."""
     fake = _FakeSphereModule(_sphere_history(99))
     monkeypatch.setattr(sphere, "_sphere", fake)
-    result = sphere.simulate_sphere(duration=1.0, dt=0.01, radius=0.25)
+    result = sphere.simulate_sphere(duration=1.0, dt=0.01, ball_radius=0.25, turntable_thickness=0.1)
 
-    assert fake.params_calls == [0.25]
-    assert type(fake.params_calls[0]) is float, "the factory must choose its own array type"
-    assert result["meta"]["radius"] == 0.25, "the renderer draws the radius the model ran with"
-    assert "radius" not in result, "a parameter is not part of the trajectory"
+    assert fake.params_calls == [(0.25, 1.0, 0.1, 1.0)]
+    for value in fake.params_calls[0]:
+        assert type(value) is float, "the factory must choose its own array type"
+    assert result["meta"]["ball_radius"] == 0.25, "the renderer draws the size the model ran with"
+    assert "ball_radius" not in result, "a parameter is not part of the trajectory"
 
 
+def test_turntable_position_is_read_from_the_students_property(monkeypatch):
+    """The renderer must not recompute a geometry the simulation defines."""
+    fake = _FakeSphereModule(_sphere_history(99))
+    monkeypatch.setattr(sphere, "_sphere", fake)
+    result = sphere.simulate_sphere(duration=1.0, dt=0.01, turntable_thickness=0.2)
+
+    assert result["meta"]["turntable_position"] == [0.0, 0.0, -0.1]
+
+
+def test_a_turntable_may_spin_either_way_or_not_at_all(monkeypatch):
+    """Angular velocity is signed, unlike the lengths."""
+    fake = _FakeSphereModule(_sphere_history(99))
+    monkeypatch.setattr(sphere, "_sphere", fake)
+    for spin in (-2.0, 0.0, 2.0):
+        sphere.simulate_sphere(duration=1.0, dt=0.01, turntable_angular_velocity=spin)
+        assert fake.params_calls[-1][3] == spin
+
+
+@pytest.mark.parametrize("name", ["ball_radius", "turntable_radius", "turntable_thickness"])
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
-def test_sphere_rejects_a_nonphysical_radius(bad):
-    with pytest.raises(ContractError, match="radius must be"):
-        sphere.simulate_sphere(duration=1.0, dt=0.01, radius=bad)
+def test_sphere_rejects_a_nonphysical_length(name, bad):
+    with pytest.raises(ContractError, match=f"{name} must be"):
+        sphere.simulate_sphere(duration=1.0, dt=0.01, **{name: bad})
 
 
 def test_a_missing_params_factory_explains_what_to_write(monkeypatch):

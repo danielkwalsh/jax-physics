@@ -41,28 +41,38 @@ import jax.numpy as jnp
 
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
-class SphereState:
-    x: jax.Array
-    v: jax.Array
-    q: jax.Array
-    omega: jax.Array
+class TurntableState:
+    ball_position: jax.Array
+    ball_velocity: jax.Array
+    ball_orientation: jax.Array
+    ball_angular_velocity: jax.Array
+
+    turntable_angle: jax.Array # scalar for now, rotation along +z
 
     @classmethod
-    def from_components(cls, position, velocity, orientation, angular_velocity):
-        return cls(x=jnp.array(position), q=jnp.array(orientation), v=jnp.array(velocity), omega=jnp.array(angular_velocity))
+    def from_components(cls, ball_position, ball_velocity, ball_orientation, ball_angular_velocity, turntable_angle):
+        return cls(ball_position=jnp.array(ball_position), ball_velocity=jnp.array(ball_velocity), ball_orientation=jnp.array(ball_orientation), ball_angular_velocity=jnp.array(ball_angular_velocity), turntable_angle=jnp.array(turntable_angle))
 
     def normalized(self):
-        q_normalized = self.q / jnp.linalg.norm(self.q)
-        return dataclasses.replace(self, q=q_normalized)
+        ball_orientation_normalized = self.ball_orientation / jnp.linalg.norm(self.ball_orientation)
+        return dataclasses.replace(self, ball_orientation=ball_orientation_normalized)
 
 
 @dataclass(frozen=True)
-class SphereParams:
-    radius: jax.Array
+class TurntableParams:
+    ball_radius: jax.Array
+
+    turntable_radius: jax.Array
+    turntable_thickness: jax.Array
+    turntable_angular_velocity: jax.Array # along +z
+
+    @property
+    def turntable_position(self) -> jax.Array:
+        return jnp.array([0.0, 0.0, -self.turntable_thickness/2])
 
     @classmethod
-    def from_components(cls, radius):
-        return cls(radius=radius)
+    def from_components(cls, ball_radius, turntable_radius, turntable_thickness, turntable_angular_velocity):
+        return cls(ball_radius, turntable_radius, turntable_thickness, turntable_angular_velocity)
 
 def q_mult(a, b):
     a0, av = a[0], a[1:]
@@ -75,12 +85,12 @@ def q_mult(a, b):
 def quat_dot_from_omega(quat, omega):
     return 0.5*q_mult(jnp.concatenate([jnp.zeros((1,)), omega], axis=0), quat)
 
-def state_derivative(state, time):
-    return SphereState(x=state.v, v=0.0, q=quat_dot_from_omega(state.q, state.omega), omega=0.0)
+def state_derivative(state, time, params, inputs):
+    return TurntableState(ball_position=state.ball_velocity, ball_velocity=0.0, ball_orientation=quat_dot_from_omega(state.ball_orientation, state.ball_angular_velocity), ball_angular_velocity=0.0, turntable_angle=params.turntable_angular_velocity)
 
-def sphere_step(state, time, next_time):
+def sphere_step(state, time, next_time, params, inputs):
     dt = next_time - time
-    next_state = jax.tree.map(lambda s, ds: s + ds*dt, state, state_derivative(state, time))
+    next_state = jax.tree.map(lambda s, ds: s + ds*dt, state, state_derivative(state, time, params, inputs))
     return next_state.normalized()
 
 def run_sphere_simulation(initial_state, params, times):
@@ -100,7 +110,7 @@ def run_sphere_simulation(initial_state, params, times):
         either way.
     """
     def scan_f(s, x):
-        state =  sphere_step(s, x[0], x[1])
+        state =  sphere_step(s, x[0], x[1], params, None)
         return state, state
     time_pairs = (times[0:-1], times[1:])
     _, new_states = jax.lax.scan(scan_f, initial_state, time_pairs)

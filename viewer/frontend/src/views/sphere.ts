@@ -21,17 +21,38 @@ export interface SphereTrajectory {
   times: number[];
   positions: Vec3[];
   orientations: QuatWXYZ[]; // [w, x, y, z]
+  /** Turntable rotation about +z, radians, one per sample. */
+  turntableAngles: number[];
 }
+
+/** Sizes the simulation was run with. Never chosen by the renderer: every
+ *  field here is echoed back in the response meta, so what is drawn matches
+ *  what was integrated. The defaults only cover the pose preview. */
+interface Geometry {
+  ballRadius: number;
+  turntableRadius: number;
+  turntableThickness: number;
+  /** Centre of the disk in the lab frame, from the student's params. */
+  turntablePosition: Vec3;
+}
+
+const DEFAULT_GEOMETRY: Geometry = {
+  ballRadius: 0.15,
+  turntableRadius: 1.0,
+  turntableThickness: 0.08,
+  turntablePosition: [0, 0, -0.04],
+};
 
 export class SphereView {
   readonly id = "sphere";
   readonly panel = el("div", { class: "panel-body" });
 
   private sphere: THREE.Mesh | null = null;
+  private turntable: THREE.Group | null = null;
   private trajectory: SphereTrajectory | null = null;
   private clock: PlaybackClock | null = null;
 
-  private readonly position = vectorField("initial position x₀ (m)", [0, 0, 0.6]);
+  private readonly position = vectorField("initial ball position x₀ (m)", [0.4, 0, 0.15]);
   private readonly velocity = vectorField("initial velocity v₀ (m/s)", [0, 0, 0]);
   private readonly quaternion = vectorField("initial orientation q₀ [w, x, y, z]", [1, 0, 0, 0], 0.05);
   // Lab frame, rad/s. A nonzero value here is what makes the sphere spin:
@@ -39,10 +60,14 @@ export class SphereView {
   private readonly omega = vectorField("initial angular velocity ω₀ (rad/s, lab)", [0, 0, 2], 0.1);
   private readonly duration = scalarField("duration (s)", 10, 0.5, 0.1);
   private readonly dt = scalarField("integration dt (s)", 0.01, 0.001, 0.0001);
-  // A fixed model parameter, not state: it goes to SphereParams, and the
-  // value the backend echoes back is what the sphere is drawn at.
-  private readonly radius = scalarField("radius (m)", 0.5, 0.05, 0.01);
-  private renderRadius = 0.5;
+  // Fixed model parameters, not state: these go to TurntableParams, and the
+  // values the backend echoes back are what the scene is drawn at.
+  private readonly ballRadius = scalarField("ball radius (m)", 0.15, 0.05, 0.01);
+  private readonly turntableRadius = scalarField("turntable radius (m)", 1.0, 0.1, 0.01);
+  private readonly turntableThickness = scalarField("turntable thickness (m)", 0.08, 0.01, 0.001);
+  private readonly turntableSpin = scalarField("turntable ω (rad/s, +z)", 1.0, 0.1);
+  private readonly turntableAngle = scalarField("initial turntable angle (rad)", 0, 0.1);
+  private geometry: Geometry = { ...DEFAULT_GEOMETRY };
   private readonly speedInput = el("input", {
     type: "range", min: "0.1", max: "3", step: "0.1", value: "1",
   });
@@ -65,9 +90,13 @@ export class SphereView {
       this.velocity.row,
       this.quaternion.row,
       this.omega.row,
+      this.turntableAngle.row,
       this.duration.row,
       this.dt.row,
-      this.radius.row,
+      this.ballRadius.row,
+      this.turntableRadius.row,
+      this.turntableThickness.row,
+      this.turntableSpin.row,
       el("label", { class: "field" }, [el("span", {}, ["playback speed"]), this.speedInput]),
       el("div", { class: "buttons" }, [
         button("Run simulation", () => void this.attemptSimulate()),
@@ -100,22 +129,62 @@ export class SphereView {
 
   private build(): void {
     this.stage.clearContent();
+    const { ballRadius, turntableRadius, turntableThickness, turntablePosition } = this.geometry;
+
     // Checkerboard so any change in orientation is obvious.
     this.sphere = new THREE.Mesh(
-      new THREE.SphereGeometry(this.renderRadius, 64, 48),
-      new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.55 }),
+      new THREE.SphereGeometry(ballRadius, 64, 48),
+      new THREE.MeshStandardMaterial({ map: checkerTexture(BALL_CHECKER), roughness: 0.55 }),
     );
     // Body axes, so the body frame is visible against the fixed lab axes.
-    this.sphere.add(new THREE.AxesHelper(this.renderRadius * 1.6));
+    this.sphere.add(new THREE.AxesHelper(ballRadius * 1.6));
     this.stage.content.add(this.sphere);
-    this.stage.frameTo(this.renderRadius * 2.4);
+
+    // CylinderGeometry's axis is +y, so lay it down onto the lab's +z. The
+    // turntable then spins about its own local y, which is the lab's z.
+    const disk = new THREE.Mesh(
+      new THREE.CylinderGeometry(turntableRadius, turntableRadius, turntableThickness, 128),
+      [
+        // Material order is [side, top, bottom]: checker on the circular
+        // faces as asked, plain on the rim where a checker would alias.
+        new THREE.MeshStandardMaterial({ color: 0x4a5064, roughness: 0.7 }),
+        new THREE.MeshStandardMaterial({ map: checkerTexture(DISK_CHECKER), roughness: 0.6 }),
+        new THREE.MeshStandardMaterial({ map: checkerTexture(DISK_CHECKER), roughness: 0.6 }),
+      ],
+    );
+    disk.rotation.x = Math.PI / 2;
+    this.turntable = new THREE.Group();
+    this.turntable.add(disk);
+    this.turntable.position.set(...turntablePosition);
+    this.stage.content.add(this.turntable);
+
+    this.stage.frameTo(Math.max(turntableRadius, ballRadius) * 1.8);
   }
 
-  /** Adopt a new drawn size. Callers that rebuild anyway pass rebuild=false. */
-  private setRenderRadius(radius: number, rebuild = true): void {
-    if (!Number.isFinite(radius) || radius <= 0 || radius === this.renderRadius) return;
-    this.renderRadius = radius;
+  /** Adopt new drawn sizes. Callers that rebuild anyway pass rebuild=false. */
+  private setGeometry(geometry: Partial<Geometry>, rebuild = true): void {
+    const next = { ...this.geometry, ...geometry };
+    if (JSON.stringify(next) === JSON.stringify(this.geometry)) return;
+    this.geometry = next;
     if (rebuild) this.build();
+  }
+
+  /** Read the geometry fields, for previewing before a run. */
+  private geometryFromInputs(): Partial<Geometry> {
+    const thickness = this.turntableThickness.read();
+    return {
+      ballRadius: this.ballRadius.read(),
+      turntableRadius: this.turntableRadius.read(),
+      turntableThickness: thickness,
+      // Mirrors the student's turntable_position property so the preview
+      // matches. After a run the real value arrives in meta and wins.
+      turntablePosition: [0, 0, -thickness / 2],
+    };
+  }
+
+  /** Display-only: rotate the disk about the lab +z axis. */
+  private setTurntableAngle(angle: number): void {
+    if (this.turntable) this.turntable.rotation.z = angle;
   }
 
   private readQuaternion(): QuatWXYZ {
@@ -126,8 +195,9 @@ export class SphereView {
   private applyPose(): void {
     if (!this.sphere) return;
     try {
-      // Preview the radius too, so the field is not inert until a run.
-      this.setRenderRadius(this.radius.read());
+      // Preview the geometry too, so the fields are not inert until a run.
+      this.setGeometry(this.geometryFromInputs());
+      this.setTurntableAngle(this.turntableAngle.read());
       const q = this.readQuaternion();
       const p = this.position.read();
       this.sphere.position.set(p[0], p[1], p[2]);
@@ -166,9 +236,13 @@ export class SphereView {
           velocity0: this.velocity.read(),
           orientation0: this.quaternion.read(),
           angular_velocity0: this.omega.read(),
+          turntable_angle0: this.turntableAngle.read(),
           duration: this.duration.read(),
           dt: this.dt.read(),
-          radius: this.radius.read(),
+          ball_radius: this.ballRadius.read(),
+          turntable_radius: this.turntableRadius.read(),
+          turntable_thickness: this.turntableThickness.read(),
+          turntable_angular_velocity: this.turntableSpin.read(),
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -187,21 +261,30 @@ export class SphereView {
 
       this.setTrajectory({
         times: body.times,
-        positions: body.positions,
-        orientations: body.orientations,
+        positions: body.ball_positions,
+        orientations: body.ball_orientations,
+        turntableAngles: body.turntable_angles,
       });
       // PlaybackClock needs velocities for its own sampling; the sphere view
       // reads orientation out of the trajectory itself, via showAt().
       this.clock = new PlaybackClock({
         times: body.times,
-        positions: body.positions,
-        velocities: body.velocities,
+        positions: body.ball_positions,
+        velocities: body.ball_velocities,
         meta: body.meta,
       } as Trajectory);
       this.clock.speed = Number(this.speedInput.value);
-      // Draw at the radius the model actually ran with, not the input field.
-      this.setRenderRadius(body.meta?.radius ?? this.radius.read(), false);
-      this.drawPath(body.positions);
+      // Draw at the sizes the model actually ran with, not the input fields.
+      this.setGeometry(
+        {
+          ballRadius: body.meta?.ball_radius,
+          turntableRadius: body.meta?.turntable_radius,
+          turntableThickness: body.meta?.turntable_thickness,
+          turntablePosition: body.meta?.turntable_position,
+        },
+        false,
+      );
+      this.drawPath(body.ball_positions);
       this.playButton.disabled = false;
       this.playButton.textContent = "Start";
       this.showAt(body.times[0]);
@@ -238,7 +321,7 @@ export class SphereView {
    *  Interpolation smooths rendering; it is not integration. */
   showAt(time: number): void {
     if (!this.trajectory || !this.sphere) return;
-    const { times, positions, orientations } = this.trajectory;
+    const { times, positions, orientations, turntableAngles } = this.trajectory;
     const i = lowerBound(times, time);
     const j = Math.min(i + 1, times.length - 1);
     const span = times[j] - times[i];
@@ -248,6 +331,10 @@ export class SphereView {
     const p = positions[i];
     this.sphere.position.set(p[0], p[1], p[2]);
     this.sphere.quaternion.set(...toThreeOrder(q));
+    // Lerp between integrated angles. Display-only smoothing, like the SLERP
+    // above: the angles themselves came from the simulation.
+    const angle = turntableAngles[i] + alpha * (turntableAngles[j] - turntableAngles[i]);
+    this.setTurntableAngle(angle);
   }
 
   private togglePlay(): void {
@@ -283,7 +370,7 @@ export class SphereView {
   /** The path the sphere's centre travels, so translation is readable. */
   private drawPath(positions: Vec3[]): void {
     this.build();
-    let extent = this.renderRadius;
+    let extent = Math.max(this.geometry.turntableRadius, this.geometry.ballRadius);
     for (const p of positions) extent = Math.max(extent, Math.hypot(p[0], p[1], p[2]));
     if (positions.length > 1) {
       this.stage.content.add(
@@ -293,7 +380,7 @@ export class SphereView {
         ),
       );
     }
-    this.stage.frameTo(extent + this.renderRadius * 1.6);
+    this.stage.frameTo(extent + this.geometry.ballRadius * 1.6);
   }
 
   private setStatus(text: string, kind: "ok" | "busy" | "error"): void {
@@ -306,31 +393,31 @@ export class SphereView {
   }
 }
 
-/** Squares around the equator. Even, so the wrap seam lands on a cell edge. */
-const CHECKER_COLUMNS = 16;
-/** Squares pole to pole. Even, so the equator lands on a cell edge too. */
-const CHECKER_ROWS = 8;
+/** Ball: squares around the equator, then pole to pole. */
+const BALL_CHECKER: [number, number] = [16, 8];
+/** Turntable cap: the UV square the circular face is cut from. */
+const DISK_CHECKER: [number, number] = [8, 8];
 
 /** Black and white checkerboard, so rotation reads off the moving cells.
  *
- *  An even count in each direction matters: SphereGeometry's u wraps once
- *  around, so an odd column count would butt two same-coloured cells together
- *  at the seam and leave a visible stripe.
+ *  Both counts must be even. Around the ball, SphereGeometry's u wraps once,
+ *  so an odd column count would butt two same-coloured cells together at the
+ *  seam and leave a permanent stripe; pole to pole, an even row count puts a
+ *  cell boundary on the equator rather than a band straddling it.
  *
- *  A checkerboard is rotationally symmetric in a way the old four-colour
- *  texture was not — a turn of two cells about the polar axis looks identical
- *  to no turn at all. The body AxesHelper is what keeps absolute orientation
- *  unambiguous.
+ *  A checkerboard is rotationally symmetric in a way a four-colour texture is
+ *  not — a turn of two cells looks identical to no turn at all. The body
+ *  AxesHelper is what keeps the ball's absolute orientation unambiguous.
  */
-function checkerTexture(): THREE.CanvasTexture {
+function checkerTexture([columns, rows]: [number, number]): THREE.CanvasTexture {
   const cell = 64;
   const canvas = document.createElement("canvas");
-  canvas.width = CHECKER_COLUMNS * cell;
-  canvas.height = CHECKER_ROWS * cell;
+  canvas.width = columns * cell;
+  canvas.height = rows * cell;
   const ctx = canvas.getContext("2d")!;
 
-  for (let row = 0; row < CHECKER_ROWS; row++) {
-    for (let column = 0; column < CHECKER_COLUMNS; column++) {
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
       ctx.fillStyle = (row + column) % 2 === 0 ? "#f4f6fa" : "#15181f";
       ctx.fillRect(column * cell, row * cell, cell, cell);
     }

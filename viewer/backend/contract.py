@@ -30,14 +30,20 @@ def validate_vector(name: str, value, length: int = SPATIAL_DIM, dtype=np.float3
     return array
 
 
-def validate_positive_scalar(name: str, value) -> float:
-    """A finite, strictly positive scalar, or raise."""
+def validate_finite_scalar(name: str, value) -> float:
+    """A finite scalar of either sign, or raise."""
     try:
         number = float(value)
     except (TypeError, ValueError) as error:
         raise ContractError(f"{name} must be a number, got {value!r}") from error
     if not np.isfinite(number):
         raise ContractError(f"{name} must be finite, got {number}")
+    return number
+
+
+def validate_positive_scalar(name: str, value) -> float:
+    """A finite, strictly positive scalar, or raise."""
+    number = validate_finite_scalar(name, value)
     if number <= 0:
         raise ContractError(f"{name} must be positive, got {number}")
     return number

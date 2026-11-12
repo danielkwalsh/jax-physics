@@ -197,28 +197,33 @@ viewer's.
 | **Function** | `run_sphere_simulation(initial_state, params, times)` |
 | **Viewer calls it from** | `viewer/backend/sphere.py` |
 
-State is a **pytree-registered dataclass** with four fields:
+State is a **pytree-registered dataclass** exposing five quantities:
 
 ```text
-x      (3,) m                   v      (3,) m/s
-q      (4,) unit [w, x, y, z]   omega  (3,) rad/s, lab frame
+ball_position     (3,) m                  ball_velocity          (3,) m/s
+ball_orientation  (4,) unit [w, x, y, z]  ball_angular_velocity  (3,) rad/s, lab
+turntable_angle   scalar, rad about +z
 ```
 
-The angular velocity field is `omega`, not `w`, so that it cannot be confused
-with the quaternion's scalar component.
+`turntable_angle` is the one scalar, so it stacks to `(N,)` rather than
+`(N, width)`. Names are spelled out rather than abbreviated — in particular
+nothing is called `w`, which would read as the quaternion's scalar component.
 
-The adapter never imports the dataclass. It reads fields off the returned
-instance with `dataclasses.fields`, so the type stays private to
-`sphere_stuff.py` and you can restructure it freely. The *field names* are part
-of the contract, because the adapter has to find `q` to check its norm and map
-each field onto a JSON key; renaming one is still a two-sided change.
+The adapter never imports the dataclass. It reads each quantity off the
+returned instance by name, so the type stays private to `sphere_stuff.py` and
+you can restructure it freely. The *names* are part of the contract, because
+the adapter has to find `ball_orientation` to check its norm and map each onto
+a JSON key; renaming one is still a two-sided change.
+
+On the wire each becomes its plural: `ball_positions`, `ball_velocities`,
+`ball_orientations`, `ball_angular_velocities`, `turntable_angles`.
 
 #### Who builds the state
 
 The student does. `sphere_stuff.py` must also define:
 
 ```python
-SphereState.from_components(position, velocity, orientation, angular_velocity)
+TurntableState.from_components(position, velocity, orientation, angular_velocity, turntable_angle)
 ```
 
 Each argument is a plain `list[float]`, already validated as finite and the
@@ -234,17 +239,38 @@ is exactly one place that rejects a bad request, with one wording.
 Dict states are **not** accepted. The adapter says so explicitly rather than
 duck-typing both.
 
+A contract quantity may be a **`@property`** rather than a stored field. The
+adapter tests whether it can *read* each name, not whether it is declared, so
+a quantity derived from the others never has to be duplicated on the state.
+This matters because JAX only treats fields as leaves: a stored copy of a
+derived value would be carried by `scan`, stacked, and — in a `tree.map` Euler
+step — integrated independently of the thing it was derived from.
+
+Write derived quantities against the **trailing** axes. The adapter reads them
+off the stacked trajectory, so `jnp.linalg.norm(self.q)` collapses the whole
+history to one number where `jnp.linalg.norm(self.q, axis=-1)` gives `(N,)`.
+Shape checks still apply, so a property of the wrong width is rejected exactly
+like a field of the wrong width.
+
 #### Fixed parameters
 
 Quantities that do not evolve travel separately, so the integrator's carry
 holds only what changes:
 
 ```python
-SphereParams.from_components(radius)
+TurntableParams.from_components(ball_radius, turntable_radius,
+                                turntable_thickness, turntable_angular_velocity)
 ```
 
-`radius` arrives as a plain positive float in metres, validated the same way.
-Whether it becomes a traced leaf or a static field is the student's choice.
+All four arrive as plain floats, validated the same way. The three lengths
+must be positive; the angular velocity is signed, since the turntable may
+spin either way and zero means stationary. Whether each becomes a traced leaf
+or a static field is the student's choice.
+
+The result must also expose **`turntable_position`**, a 3-vector giving the
+disk's centre in the lab frame. A `@property` derived from the thickness is
+the natural form. The adapter reads it rather than recomputing it, so the
+renderer cannot invent a geometry the simulation did not state.
 
 Keeping parameters out of the state is not a style preference. `lax.scan`
 stacks every leaf of its output, so a parameter living on the state would come
