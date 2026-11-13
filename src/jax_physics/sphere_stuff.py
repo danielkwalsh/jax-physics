@@ -115,7 +115,7 @@ def get_ball_contact_velocity(state, params):
     return state.ball_velocity + get_velocity_from_radius_and_omega(rvec, state.ball_angular_velocity)
 
 def friction(normal_force, relative_velocity):
-    force = normal_force * relative_velocity * 0.1
+    force = normal_force * relative_velocity * 1.0
     return force
 
 def get_friction_force_on_ball(state, params):

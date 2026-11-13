@@ -15,6 +15,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 
 /** Lab-frame vertical. The single place the viewer states which axis is up. */
 export const UP = new THREE.Vector3(0, 0, 1);
@@ -35,6 +36,10 @@ export interface Stage {
 export function createStage(canvas: HTMLCanvasElement): Stage {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  // Metal reflections produce values well above 1.0. Clipping them loses the
+  // ball's colour in the bright areas; tone mapping rolls them off instead.
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0f1117);
@@ -47,10 +52,25 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
 
-  scene.add(new THREE.AmbientLight(0xffffff, 0.6));
-  const key = new THREE.DirectionalLight(0xffffff, 1.1);
+  // Low ambient: the environment below supplies most of the fill, and the
+  // two together overexpose textured surfaces to flat white.
+  scene.add(new THREE.AmbientLight(0xffffff, 0.12));
+  // Modest: a directional light is a point at infinity, so on a metal it
+  // reflects as a single hard highlight. Most of the illumination comes from
+  // the environment below, which has area and reads far softer.
+  const key = new THREE.DirectionalLight(0xffffff, 0.55);
   key.position.set(4, -5, 6);
   scene.add(key);
+
+  // Metals need something to reflect. Metalness replaces diffuse shading with
+  // reflection, so a metallic surface lit only by an ambient and a key light
+  // renders nearly black. A procedurally generated room supplies reflections
+  // without touching the background, which stays dark.
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = environment;
+  scene.environmentIntensity = 0.85;
+  pmrem.dispose();
 
   // Reference frame: ground grid plus world axes at the origin.
   // GridHelper only ever builds in its own XZ plane, so rotate it into x-y.
@@ -105,6 +125,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     dispose() {
       observer.disconnect();
       controls.dispose();
+      environment.dispose();
       renderer.dispose();
     },
   };

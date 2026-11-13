@@ -148,13 +148,10 @@ export class SphereView {
     // turntable then spins about its own local y, which is the lab's z.
     const disk = new THREE.Mesh(
       new THREE.CylinderGeometry(turntableRadius, turntableRadius, turntableThickness, 128),
-      [
-        // Material order is [side, top, bottom]: checker on the circular
-        // faces as asked, plain on the rim where a checker would alias.
-        new THREE.MeshStandardMaterial({ color: 0x4a5064, roughness: 0.7 }),
-        new THREE.MeshStandardMaterial({ map: checkerTexture(DISK_CHECKER), roughness: 0.6 }),
-        new THREE.MeshStandardMaterial({ map: checkerTexture(DISK_CHECKER), roughness: 0.6 }),
-      ],
+      // Material order is [side, top, bottom]. The rim gets plain steel: the
+      // brushing is concentric in UV space, which is right for the caps and
+      // meaningless once wrapped around the edge.
+      [steelMaterial(false), steelMaterial(true), steelMaterial(true)],
     );
     disk.rotation.x = Math.PI / 2;
     this.turntable = new THREE.Group();
@@ -398,9 +395,117 @@ export class SphereView {
   }
 }
 
-/** Turntable cap: the UV square the circular face is cut from. Even, so the
- *  disc is cut from a balanced pattern rather than a lopsided one. */
-const DISK_CHECKER: [number, number] = [8, 8];
+/** How heavily the platter is marked at the hub and at the rim, on 0..1.
+ *
+ *  The two ends are joined by a quadratic in radius, so most of the change
+ *  happens near the centre and the outer disc stays fairly even. Equal values
+ *  give uniform brushing; a larger centre than rim inverts the gradient.
+ */
+const MARKING_AT_CENTRE = 0.2;
+const MARKING_AT_RIM = 1.0;
+
+let cachedSteelRoughness: THREE.Texture | null = null;
+
+/** Roughness map for the turntable: circular brushing plus stray scratches.
+ *
+ *  A roughness map, not a colour map. Steel's appearance comes from how
+ *  sharply it reflects rather than from pigment, so varying roughness over a
+ *  flat colour reads as metal where painting grey streaks would read as grey
+ *  paint. MeshStandardMaterial samples the green channel, so greyscale is fine.
+ *
+ *  Arcs are concentric about the canvas centre because CylinderGeometry maps
+ *  each cap as a disc cut from the middle of the UV square. That puts the
+ *  brushing marks on circles about the spin axis, which is how a real
+ *  turntable platter is finished.
+ */
+function steelRoughnessMap(): THREE.Texture {
+  if (cachedSteelRoughness) return cachedSteelRoughness;
+
+  const size = 1024;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const centre = size / 2;
+
+  // Dark values are smooth, so the base reflects sharply and the scratches
+  // dull it in streaks. A compromise value: too dark concentrates the key
+  // light into a harsh hot spot, too light washes the brushing out entirely,
+  // because a rough surface reflects everything diffusely enough that
+  // variation in roughness stops being visible.
+  ctx.fillStyle = "#454545";
+  ctx.fillRect(0, 0, size, size);
+
+  // Marking strength at a given radius, interpolated quadratically between
+  // the two endpoints above. Scales the alpha of every stroke, so it changes
+  // how deep the scratches cut, not how wide they are.
+  const marking = (radius: number) => {
+    const t = radius / centre;
+    return MARKING_AT_CENTRE + (MARKING_AT_RIM - MARKING_AT_CENTRE) * t * t;
+  };
+
+  // Circular brushing: many partial arcs at random radii. Both the count and
+  // the contrast have to be high to survive being spread over a metre-wide
+  // disc, especially at this line width.
+  for (let i = 0; i < 10000; i++) {
+    const radius = Math.random() * centre;
+    const start = Math.random() * Math.PI * 2;
+    const sweep = 0.05 + Math.random() * 0.8;
+    const shade = Math.random() < 0.5 ? 255 : 0;
+    const alpha = (0.08 + Math.random() * 0.34) * marking(radius);
+    ctx.beginPath();
+    ctx.arc(centre, centre, radius, start, start + sweep);
+    ctx.strokeStyle = `rgba(${shade},${shade},${shade},${alpha})`;
+    ctx.lineWidth = 0.25 + Math.random();
+    ctx.stroke();
+  }
+
+  // Stray deeper scratches. Position and heading are drawn independently, so
+  // these cut across the brushing at arbitrary angles instead of all pointing
+  // out from the centre.
+  for (let i = 0; i < 40; i++) {
+    const bearing = Math.random() * Math.PI * 2;
+    const radius = Math.random() * centre;
+    const heading = Math.random() * Math.PI * 2;
+    const length = 20 + Math.random() * 120;
+    const x = centre + Math.cos(bearing) * radius;
+    const y = centre + Math.sin(bearing) * radius;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(heading) * length, y + Math.sin(heading) * length);
+    ctx.strokeStyle = `rgba(255,255,255,${(0.08 + Math.random() * 0.12) * marking(radius)})`;
+    ctx.lineWidth = 0.3 + Math.random() * 0.5;
+    ctx.stroke();
+  }
+
+  cachedSteelRoughness = new THREE.CanvasTexture(canvas);
+  // Linear data, not colour: a roughness map must not be gamma-decoded.
+  cachedSteelRoughness.colorSpace = THREE.NoColorSpace;
+  cachedSteelRoughness.anisotropy = 8;
+  return cachedSteelRoughness;
+}
+
+/** Brushed steel. Shared across rebuilds for the same reason as the ball map. */
+function steelMaterial(brushed: boolean): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color: 0xc2c8d0,
+    metalness: 0.8,
+    // Multiplied by the map where there is one, so 1.0 lets the map decide.
+    roughness: brushed ? 1.0 : 0.45,
+    roughnessMap: brushed ? steelRoughnessMap() : null,
+    // The same canvas again, read as height rather than roughness. Roughness
+    // alone vanishes wherever the reflection saturates, because blurring a
+    // uniformly bright sky still gives a uniformly bright result. Tilting the
+    // normal makes each scratch reflect a different direction, so the grain
+    // survives head-on into the highlight. Small scale: this is a finish, not
+    // a relief.
+    bumpMap: brushed ? steelRoughnessMap() : null,
+    bumpScale: 1.0,
+    // Pulls the mirror contribution back from clipping so there is headroom
+    // for that variation to show.
+    envMapIntensity: 0.4,
+  });
+}
 
 let cachedBallMap: THREE.Texture | null = null;
 
@@ -428,31 +533,3 @@ function ballMap(): THREE.Texture {
   return cachedBallMap;
 }
 
-/** Black and white checkerboard for the turntable's circular faces.
- *
- *  The count is even so the disc is cut from a balanced grid. A checkerboard
- *  is rotationally symmetric — a turn of two cells looks identical to no turn
- *  at all — which is tolerable here because the turntable's angle is also
- *  readable from the ball's path across it.
- */
-function checkerTexture([columns, rows]: [number, number]): THREE.CanvasTexture {
-  const cell = 64;
-  const canvas = document.createElement("canvas");
-  canvas.width = columns * cell;
-  canvas.height = rows * cell;
-  const ctx = canvas.getContext("2d")!;
-
-  for (let row = 0; row < rows; row++) {
-    for (let column = 0; column < columns; column++) {
-      ctx.fillStyle = (row + column) % 2 === 0 ? "#f4f6fa" : "#15181f";
-      ctx.fillRect(column * cell, row * cell, cell, cell);
-    }
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  // Crisp cell edges: smoothing a hard-edged checker only muddies it.
-  texture.magFilter = THREE.NearestFilter;
-  texture.anisotropy = 8;
-  return texture;
-}
