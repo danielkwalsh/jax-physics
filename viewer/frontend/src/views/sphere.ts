@@ -9,6 +9,7 @@
  */
 
 import * as THREE from "three";
+import ballTextureUrl from "../textures/black_and_white_RD.png";
 import type { Stage } from "../scene";
 import { button, el, scalarField, vectorField } from "../dom";
 import { assertUnitQuaternion, normalizeQuaternion, quatNorm, slerp, toThreeOrder } from "../quaternion";
@@ -134,10 +135,10 @@ export class SphereView {
     this.stage.clearContent();
     const { ballRadius, turntableRadius, turntableThickness, turntablePosition } = this.geometry;
 
-    // Checkerboard so any change in orientation is obvious.
+    // Irregular pattern so any change in orientation is visible.
     this.sphere = new THREE.Mesh(
       new THREE.SphereGeometry(ballRadius, 64, 48),
-      new THREE.MeshStandardMaterial({ map: checkerTexture(BALL_CHECKER), roughness: 0.55 }),
+      new THREE.MeshStandardMaterial({ map: ballMap(), roughness: 0.55 }),
     );
     // Body axes, so the body frame is visible against the fixed lab axes.
     this.sphere.add(new THREE.AxesHelper(ballRadius * 1.6));
@@ -397,21 +398,42 @@ export class SphereView {
   }
 }
 
-/** Ball: squares around the equator, then pole to pole. */
-const BALL_CHECKER: [number, number] = [16, 8];
-/** Turntable cap: the UV square the circular face is cut from. */
+/** Turntable cap: the UV square the circular face is cut from. Even, so the
+ *  disc is cut from a balanced pattern rather than a lopsided one. */
 const DISK_CHECKER: [number, number] = [8, 8];
 
-/** Black and white checkerboard, so rotation reads off the moving cells.
+let cachedBallMap: THREE.Texture | null = null;
+
+/** Equirectangular reaction-diffusion map for the ball.
  *
- *  Both counts must be even. Around the ball, SphereGeometry's u wraps once,
- *  so an odd column count would butt two same-coloured cells together at the
- *  seam and leave a permanent stripe; pole to pole, an even row count puts a
- *  cell boundary on the equator rather than a band straddling it.
+ *  Loaded once and shared. `build()` reruns on every geometry change and
+ *  after every simulation, and re-decoding a megabyte of PNG each time would
+ *  stall a frame for no benefit.
  *
- *  A checkerboard is rotationally symmetric in a way a four-colour texture is
- *  not — a turn of two cells looks identical to no turn at all. The body
- *  AxesHelper is what keeps the ball's absolute orientation unambiguous.
+ *  The source is 2:1, which is what SphereGeometry's UV wants, and wraps
+ *  seamlessly in u — its first and last columns differ no more than any two
+ *  neighbouring columns do, so there is no seam to hide.
+ */
+function ballMap(): THREE.Texture {
+  if (!cachedBallMap) {
+    // load() returns the texture immediately and fills it in when the image
+    // arrives, flipping needsUpdate itself. Nothing here has to wait.
+    cachedBallMap = new THREE.TextureLoader().load(ballTextureUrl);
+    cachedBallMap.colorSpace = THREE.SRGBColorSpace;
+    cachedBallMap.wrapS = THREE.RepeatWrapping;
+    // Default linear filtering, unlike the checkerboard: these are smooth
+    // gradients, and NearestFilter exists to keep hard cell edges crisp.
+    cachedBallMap.anisotropy = 8;
+  }
+  return cachedBallMap;
+}
+
+/** Black and white checkerboard for the turntable's circular faces.
+ *
+ *  The count is even so the disc is cut from a balanced grid. A checkerboard
+ *  is rotationally symmetric — a turn of two cells looks identical to no turn
+ *  at all — which is tolerable here because the turntable's angle is also
+ *  readable from the ball's path across it.
  */
 function checkerTexture([columns, rows]: [number, number]): THREE.CanvasTexture {
   const cell = 64;
