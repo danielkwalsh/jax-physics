@@ -69,7 +69,7 @@ def lock_ball_trajectory(test_ball_trajectory, old_state, params, time):
 @dataclass(frozen=True)
 class TurntableParams:
     ball_radius: jax.Array
-    #ball_mass: jax.Array
+    ball_mass: jax.Array
 
     turntable_radius: jax.Array
     turntable_thickness: jax.Array
@@ -84,8 +84,8 @@ class TurntableParams:
         return 2.0 / 5 * self.ball_mass * self.ball_radius **2 * jnp.eye(3)
 
     @classmethod
-    def from_components(cls, ball_radius, turntable_radius, turntable_thickness, turntable_angular_velocity):
-        return cls(ball_radius, turntable_radius, turntable_thickness, turntable_angular_velocity)
+    def from_components(cls, ball_radius, ball_mass, turntable_radius, turntable_thickness, turntable_angular_velocity):
+        return cls(ball_radius, ball_mass, turntable_radius, turntable_thickness, turntable_angular_velocity)
 
 def q_mult(a, b):
     a0, av = a[0], a[1:]
@@ -102,12 +102,40 @@ def quat_dot_from_omega(quat, omega):
 def get_ball_contact_radius_vector(state):
     return state.ball_position.at[3].set(0.0)
 
+def get_velocity_from_radius_and_omega(radius, omega):
+    return jnp.cross(omega, radius)
+
 def get_turntable_velocity_under_ball(state, params):
     ball_contact_radius_vector = get_ball_contact_radius_vector(state)
     turntable_omega_vec = jnp.array([0.0, 0.0, params.turntable_angular_velocity])
-    return  jnp.cross(turntable_omega_vec, ball_contact_radius_vector)
+    return get_velocity_from_radius_and_omega(ball_contact_radius_vector, turntable_omega_vec)
 
-def compute_ball_angular_velocity(state, params):
+def get_ball_contact_velocity(state, params):
+    rvec = jnp.array([0, 0, -params.ball_radius])
+    return state.ball_velocity + get_velocity_from_radius_and_omega(rvec, state.ball_angular_velocity)
+
+def friction(normal_force, relative_velocity):
+    force = normal_force * relative_velocity * 0.1
+    return force
+
+def get_friction_force_on_ball(state, params):
+    # Assume that ball is not accelerating along z for normal force:
+    normal_force = params.ball_mass * 9.81 * jax.lax.cond(jnp.linalg.norm(get_ball_contact_radius_vector(state)) <= params.turntable_radius, lambda: 1.0, lambda: 0.0)
+    ball_contact_velocity = get_ball_contact_velocity(state, params)
+    turntable_contact_velocity = get_turntable_velocity_under_ball(state, params)
+    relative_velocity = turntable_contact_velocity - ball_contact_velocity
+    return friction(normal_force, relative_velocity)
+
+def compute_torque_from_radius_and_force(radius, force):
+    return jnp.cross(radius, force)
+
+def get_friction_torque_on_ball(state, params):
+    rvec = jnp.array([0, 0, -params.ball_radius])
+    force = get_friction_force_on_ball(state, params)
+    return compute_torque_from_radius_and_force(rvec, force)
+
+
+def compute_ball_angular_velocity(state, params): # Used for non-slip scenario
     # v = omega x r
     # r x v = r x (omega x r) = omega (r^2) - r*(0)
     # omega = r x v / r^2
@@ -117,19 +145,19 @@ def compute_ball_angular_velocity(state, params):
     return jnp.cross(r_vec, v_vec) / r**2
 
 def state_derivative(state, time, params, inputs):
-    ball_velocity = 0.0
-    ball_angular_velocity = compute_ball_angular_velocity(state, params)
-    ball_acceleration = 0.0
+    ball_velocity = state.ball_velocity
+    ball_angular_velocity = state.ball_angular_velocity # compute_ball_angular_velocity(state, params)
+    ball_acceleration = get_friction_force_on_ball(state, params) / params.ball_mass
     ball_quaternion_dot = quat_dot_from_omega(state.ball_orientation, ball_angular_velocity)
-    ball_angular_velocity = 0.0
+    ball_angular_acceleration = jnp.linalg.solve(params.ball_inertia_tensor, get_friction_torque_on_ball(state, params))
     turntable_angular_velocity = params.turntable_angular_velocity
 
-    return TurntableState(ball_position=ball_velocity, ball_velocity=ball_acceleration, ball_orientation=ball_quaternion_dot, ball_angular_velocity=ball_angular_velocity, turntable_angle=turntable_angular_velocity)
+    return TurntableState(ball_position=ball_velocity, ball_velocity=ball_acceleration, ball_orientation=ball_quaternion_dot, ball_angular_velocity=ball_angular_acceleration, turntable_angle=turntable_angular_velocity)
 
 def sphere_step(state, time, next_time, params, inputs):
     dt = next_time - time
     next_state = jax.tree.map(lambda s, ds: s + ds*dt, state, state_derivative(state, time, params, inputs))
-    next_state = lock_ball_trajectory(test_ball_trajectory, next_state, params, time) # If we want to enforce a specific ball path.
+    # next_state = lock_ball_trajectory(test_ball_trajectory, next_state, params, time) # If we want to enforce a specific ball path.
     return next_state.normalized()
 
 def run_sphere_simulation(initial_state, params, times):
