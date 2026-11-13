@@ -258,14 +258,18 @@ Quantities that do not evolve travel separately, so the integrator's carry
 holds only what changes:
 
 ```python
-TurntableParams.from_components(ball_radius, turntable_radius,
+TurntableParams.from_components(ball_radius, ball_mass, turntable_radius,
                                 turntable_thickness, turntable_angular_velocity)
 ```
 
-All four arrive as plain floats, validated the same way. The three lengths
-must be positive; the angular velocity is signed, since the turntable may
-spin either way and zero means stationary. Whether each becomes a traced leaf
-or a static field is the student's choice.
+All five arrive as plain floats, **passed by keyword**. Parameter names are
+therefore part of the contract and their order is not — which is the point,
+since inserting a parameter into a positional call silently shifts every
+argument after it.
+
+The lengths and the mass must be positive; the angular velocity is signed,
+since the turntable may spin either way and zero means stationary. Whether
+each becomes a traced leaf or a static field is the student's choice.
 
 The result must also expose **`turntable_position`**, a 3-vector giving the
 disk's centre in the lab frame. A `@property` derived from the thickness is

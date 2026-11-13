@@ -63,6 +63,8 @@ export class SphereView {
   // Fixed model parameters, not state: these go to TurntableParams, and the
   // values the backend echoes back are what the scene is drawn at.
   private readonly ballRadius = scalarField("ball radius (m)", 0.15, 0.05, 0.01);
+  // Affects the dynamics only; nothing about the ball is drawn differently.
+  private readonly ballMass = scalarField("ball mass (kg)", 0.2, 0.05, 0.001);
   private readonly turntableRadius = scalarField("turntable radius (m)", 1.0, 0.1, 0.01);
   private readonly turntableThickness = scalarField("turntable thickness (m)", 0.08, 0.01, 0.001);
   private readonly turntableSpin = scalarField("turntable ω (rad/s, +z)", 1.0, 0.1);
@@ -94,6 +96,7 @@ export class SphereView {
       this.duration.row,
       this.dt.row,
       this.ballRadius.row,
+      this.ballMass.row,
       this.turntableRadius.row,
       this.turntableThickness.row,
       this.turntableSpin.row,
@@ -240,6 +243,7 @@ export class SphereView {
           duration: this.duration.read(),
           dt: this.dt.read(),
           ball_radius: this.ballRadius.read(),
+          ball_mass: this.ballMass.read(),
           turntable_radius: this.turntableRadius.read(),
           turntable_thickness: this.turntableThickness.read(),
           turntable_angular_velocity: this.turntableSpin.read(),

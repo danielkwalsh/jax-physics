@@ -79,6 +79,7 @@ class SphereRequest(BaseModel):
     # Fixed properties of the model rather than part of the state, so these go
     # to TurntableParams. They also set the drawn sizes, echoed back in meta.
     ball_radius: float = Field(default=0.15, gt=0)
+    ball_mass: float = Field(default=0.2, gt=0)
     turntable_radius: float = Field(default=1.0, gt=0)
     turntable_thickness: float = Field(default=0.08, gt=0)
     # Signed: the turntable may spin either way, and 0 means stationary.

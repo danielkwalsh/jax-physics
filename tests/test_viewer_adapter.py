@@ -246,6 +246,7 @@ class _FakeState:
 @dataclass
 class _FakeParams:
     ball_radius: object
+    ball_mass: object
     turntable_radius: object
     turntable_thickness: object
     turntable_angular_velocity: object
@@ -269,9 +270,9 @@ class _FakeSphereModule:
         self.factory_calls.append((position, velocity, orientation, angular_velocity, turntable_angle))
         return _FakeState(position, velocity, orientation, angular_velocity, turntable_angle)
 
-    def _make_params(self, *args):
-        self.params_calls.append(args)
-        return _FakeParams(*args)
+    def _make_params(self, **kwargs):
+        self.params_calls.append(kwargs)
+        return _FakeParams(**kwargs)
 
     def entry_point(self, name):
         if name == sphere.STATE_FACTORY:
@@ -371,7 +372,7 @@ def test_a_raising_property_is_blamed_not_reported_as_missing(monkeypatch):
             raise AttributeError("module 'jax' has no attribute 'array'")
 
     fake = _FakeSphereModule(_sphere_history(99))
-    fake._make_params = lambda *args: Broken(*args)
+    fake._make_params = lambda **kwargs: Broken(**kwargs)
     monkeypatch.setattr(sphere, "_sphere", fake)
 
     with pytest.raises(ContractError) as caught:
@@ -440,8 +441,16 @@ def test_params_reach_the_student_as_a_plain_float(monkeypatch):
     monkeypatch.setattr(sphere, "_sphere", fake)
     result = sphere.simulate_sphere(duration=1.0, dt=0.01, ball_radius=0.25, turntable_thickness=0.1)
 
-    assert fake.params_calls == [(0.25, 1.0, 0.1, 1.0)]
-    for value in fake.params_calls[0]:
+    assert fake.params_calls == [
+        {
+            "ball_radius": 0.25,
+            "ball_mass": 0.2,
+            "turntable_radius": 1.0,
+            "turntable_thickness": 0.1,
+            "turntable_angular_velocity": 1.0,
+        }
+    ], "parameters go by keyword, so inserting one cannot shift the others"
+    for value in fake.params_calls[0].values():
         assert type(value) is float, "the factory must choose its own array type"
     assert result["meta"]["ball_radius"] == 0.25, "the renderer draws the size the model ran with"
     assert "ball_radius" not in result, "a parameter is not part of the trajectory"
@@ -462,12 +471,12 @@ def test_a_turntable_may_spin_either_way_or_not_at_all(monkeypatch):
     monkeypatch.setattr(sphere, "_sphere", fake)
     for spin in (-2.0, 0.0, 2.0):
         sphere.simulate_sphere(duration=1.0, dt=0.01, turntable_angular_velocity=spin)
-        assert fake.params_calls[-1][3] == spin
+        assert fake.params_calls[-1]["turntable_angular_velocity"] == spin
 
 
-@pytest.mark.parametrize("name", ["ball_radius", "turntable_radius", "turntable_thickness"])
+@pytest.mark.parametrize("name", ["ball_radius", "ball_mass", "turntable_radius", "turntable_thickness"])
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
-def test_sphere_rejects_a_nonphysical_length(name, bad):
+def test_sphere_rejects_a_nonphysical_magnitude(name, bad):
     with pytest.raises(ContractError, match=f"{name} must be"):
         sphere.simulate_sphere(duration=1.0, dt=0.01, **{name: bad})
 

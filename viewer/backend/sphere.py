@@ -89,12 +89,13 @@ _FACTORY_HELP = (
 )
 
 _PARAMS_HELP = (
-    f"{SPHERE_PATH.name} must define {PARAMS_FACTORY}(ball_radius, "
+    f"{SPHERE_PATH.name} must define {PARAMS_FACTORY}(ball_radius, ball_mass, "
     f"turntable_radius, turntable_thickness, turntable_angular_velocity), all "
-    f"plain floats, and the result must expose `{TURNTABLE_POSITION}`. The "
-    f"adapter checks the numbers are positive and finite, then hands them over; "
-    f"whether each becomes a traced leaf or a static field is your call. "
-    f"To use a different name, change PARAMS_FACTORY in viewer/backend/sphere.py."
+    f"plain floats, and the result must expose `{TURNTABLE_POSITION}`. They are "
+    f"passed by keyword, so the parameter names matter and their order does not. "
+    f"The adapter checks the numbers are finite and the physical ones positive, "
+    f"then hands them over; whether each becomes a traced leaf or a static field "
+    f"is your call. To rename, change PARAMS_FACTORY in viewer/backend/sphere.py."
 )
 
 
@@ -159,6 +160,7 @@ def simulate_sphere(
     duration: float = 10.0,
     dt: float = 0.01,
     ball_radius: float = 0.15,
+    ball_mass: float = 0.2,
     turntable_radius: float = 1.0,
     turntable_thickness: float = 0.08,
     turntable_angular_velocity: float = 1.0,
@@ -180,8 +182,11 @@ def simulate_sphere(
     if abs(norm - 1.0) > 1e-6:
         raise ContractError(f"orientation0 must be a unit quaternion [w,x,y,z], |q| = {norm:.9f}")
 
-    lengths = {
+    # Positive by physical necessity: a zero or negative length or mass is not
+    # a configuration, it is a mistake.
+    positive = {
         "ball_radius": validate_positive_scalar("ball_radius", ball_radius),
+        "ball_mass": validate_positive_scalar("ball_mass", ball_mass),
         "turntable_radius": validate_positive_scalar("turntable_radius", turntable_radius),
         "turntable_thickness": validate_positive_scalar("turntable_thickness", turntable_thickness),
     }
@@ -202,19 +207,16 @@ def simulate_sphere(
     # Plain floats and lists, not arrays: the student's factories own every JAX
     # decision, including dtype. Passing numpy arrays would quietly pick one.
     initial_state = make_state(x0.tolist(), v0.tolist(), q0.tolist(), omega0.tolist(), angle0)
-    params = make_params(
-        lengths["ball_radius"],
-        lengths["turntable_radius"],
-        lengths["turntable_thickness"],
-        spin,
-    )
+    # By keyword: parameters get inserted over time, and a positional call
+    # would silently shift every argument after the new one.
+    params = make_params(**positive, turntable_angular_velocity=spin)
 
     try:
         history = run(initial_state, params, times)
     except NotImplementedError as error:
         raise SphereNotImplemented(str(error)) from error
 
-    geometry = {**lengths, "turntable_angular_velocity": spin, **_turntable_position(params)}
+    geometry = {**positive, "turntable_angular_velocity": spin, **_turntable_position(params)}
     return _to_contract(history, times, dt, duration, geometry)
 
 
