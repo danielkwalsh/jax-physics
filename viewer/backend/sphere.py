@@ -1,14 +1,13 @@
-"""Adapter for the student's rigid-sphere module.
+"""Adapter for the rigid-sphere model.
 
 Sibling of `oscillator.py`: find the file by path, call one named function,
 validate the result against the contract, convert to plain numbers. The shared
 rules live in `contract.py`. The physics lives in
-`src/jax_physics/sphere_stuff.py`; this file never supplies a fallback
+`src/jax_physics/sphere_on_turntable.py`; this file never supplies a fallback
 trajectory.
 """
 
 import dataclasses
-from pathlib import Path
 
 import numpy as np
 
@@ -23,9 +22,8 @@ from viewer.backend.contract import (
     validate_positive_scalar,
     validate_vector,
 )
-from viewer.backend.loader import StudentModule
+from viewer.backend.sources import SPHERE_PATH, sphere_module
 
-SPHERE_PATH = Path(__file__).resolve().parents[2] / "src" / "jax_physics" / "sphere_stuff.py"
 ENTRY_POINT = "run_sphere_simulation"
 
 #: The student owns the conversion from plain numbers to a JAX pytree, so the
@@ -48,13 +46,13 @@ TURNTABLE_POSITION = "turntable_position"
 #: student's job. We reject rather than silently fix, but allow honest drift.
 QUATERNION_TOLERANCE = 1e-3
 
-_sphere = StudentModule(SPHERE_PATH, "student_sphere")
+_sphere = sphere_module
 
 #: Names the student's state exposes, and the width of each per sample.
 #: `None` means a scalar, which stacks to (N,) rather than (N, width).
 #: Read with getattr, so a stored field and a @property both satisfy this.
 #: The adapter never imports the type; the dataclass stays private to
-#: sphere_stuff.py.
+#: sphere_on_turntable.py.
 STATE_SHAPES = {
     "ball_position": 3,
     "ball_velocity": 3,
@@ -157,13 +155,13 @@ def simulate_sphere(
     orientation0: list[float] | None = None,
     angular_velocity0: list[float] | None = None,
     turntable_angle0: float = 0.0,
-    duration: float = 100.0,
-    dt: float = 0.01,
-    ball_radius: float = 0.1,
-    ball_mass: float = 0.2,
-    turntable_radius: float = 1.0,
-    turntable_thickness: float = 0.08,
-    turntable_angular_velocity: float = 1.0,
+    duration: float = 60.0,
+    dt: float = 0.001,
+    ball_radius: float = 0.02,
+    ball_mass: float = 0.024,
+    turntable_radius: float = 0.32,
+    turntable_thickness: float = 0.01,
+    turntable_angular_velocity: float = 9.6,
 ) -> dict:
     """Run the student's sphere model and return contract-shaped plain data.
 

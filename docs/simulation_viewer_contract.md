@@ -1,6 +1,6 @@
 # Simulation ↔ viewer contract
 
-Scope: the existing harmonic oscillator in `src/jax_physics/jax_stuff.py`, and a
+Scope: the existing harmonic oscillator in `src/jax_physics/harmonic_oscillator.py`, and a
 future rigid-sphere model. This is not a general simulation framework.
 
 The browser knows nothing about equations of motion. It receives a finished
@@ -130,12 +130,12 @@ Pause freezes playback time; resume continues from it; reset returns playback to
 
 None of these are made for you. Each is small and none changes the physics.
 
-**(a) Guard the module side effects.** Importing `jax_stuff` currently runs the
+**(a) Guard the module side effects.** Importing `harmonic_oscillator` currently runs the
 simulation, prints 999 rows, and opens a browser tab via `fig.show()`. Wrap
 lines 49-56 in `if __name__ == "__main__":`. Until then the adapter suppresses
 `Figure.show` during import, which is a shim, not a fix.
 
-*Acceptance:* `python -c "import jax_physics.jax_stuff"` prints nothing and opens
+*Acceptance:* `python -c "import jax_physics.harmonic_oscillator"` prints nothing and opens
 no browser tab.
 
 **(b) Include the initial state.** Have `run_simulation` prepend `initial_state`
@@ -157,9 +157,9 @@ prerequisite for `jax.grad` with respect to them.
 never uses it — `step` calls the module-level `update`. Verified: passing a
 function that raises does not raise. Either use the argument or drop it.
 
-**(e) Decide on precision deliberately.** `uv run jax_stuff.py` runs in
+**(e) Decide on precision deliberately.** `uv run harmonic_oscillator.py` runs in
 **float32** (the package `__init__` that enables x64 is bypassed), while
-`import jax_physics.jax_stuff` would run in **float64**. Same code, different
+`import jax_physics.harmonic_oscillator` would run in **float64**. Same code, different
 numerics depending on how it is started. The adapter pins float32 to match the
 script and the ONNX export; make that choice explicit in your own code.
 
@@ -193,7 +193,7 @@ viewer's.
 
 | | |
 | --- | --- |
-| **You write** | `src/jax_physics/sphere_stuff.py` |
+| **You write** | `src/jax_physics/sphere_on_turntable.py` |
 | **Function** | `run_sphere_simulation(initial_state, params, times)` |
 | **Viewer calls it from** | `viewer/backend/sphere.py` |
 
@@ -210,7 +210,7 @@ turntable_angle   scalar, rad about +z
 nothing is called `w`, which would read as the quaternion's scalar component.
 
 The adapter never imports the dataclass. It reads each quantity off the
-returned instance by name, so the type stays private to `sphere_stuff.py` and
+returned instance by name, so the type stays private to `sphere_on_turntable.py` and
 you can restructure it freely. The *names* are part of the contract, because
 the adapter has to find `ball_orientation` to check its norm and map each onto
 a JSON key; renaming one is still a two-sided change.
@@ -220,7 +220,7 @@ On the wire each becomes its plural: `ball_positions`, `ball_velocities`,
 
 #### Who builds the state
 
-The student does. `sphere_stuff.py` must also define:
+The student does. `sphere_on_turntable.py` must also define:
 
 ```python
 TurntableState.from_components(position, velocity, orientation, angular_velocity, turntable_angle)

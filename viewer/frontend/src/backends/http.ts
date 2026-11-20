@@ -1,6 +1,6 @@
 /** Local-Python backend: asks the FastAPI service to run the live JAX code.
  *
- *  Useful for seeing edits to jax_stuff.py without re-exporting, and for
+ *  Useful for seeing edits to harmonic_oscillator.py without re-exporting, and for
  *  diffing the exported artifact against the real thing. One request returns
  *  one whole trajectory; there is no per-frame streaming, so the browser's
  *  frame rate can never reach the integrator.

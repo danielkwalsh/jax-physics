@@ -1,4 +1,4 @@
-"""Local HTTP service exposing the student's oscillator as JSON.
+"""Local HTTP service exposing the physics models as JSON.
 
 One request returns one complete trajectory. There is no per-frame streaming:
 the browser runs its own playback clock over the returned data, so rendering
@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from viewer.backend import oscillator, sphere, student_sim
+from viewer.backend import oscillator, sources, sphere
 from viewer.backend.contract import ContractError
 
 log = logging.getLogger(__name__)
@@ -29,8 +29,8 @@ app.add_middleware(
 )
 
 
-def _student_error(error: Exception) -> HTTPException:
-    """Turn a crash inside the student's own code into a reportable response.
+def _physics_error(error: Exception) -> HTTPException:
+    """Turn a crash inside the physics code into a reportable response.
 
     This must be an HTTPException rather than a bare raise. CORSMiddleware sits
     *inside* Starlette's ServerErrorMiddleware, so an exception that escapes the
@@ -52,7 +52,7 @@ class OscillatorRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok", "simulation": str(student_sim.SIM_PATH)}
+    return {"status": "ok", "simulation": str(sources.OSCILLATOR_PATH)}
 
 
 @app.post("/api/oscillator")
@@ -62,33 +62,33 @@ def oscillator_trajectory(request: OscillatorRequest) -> dict:
     except ContractError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:
-        raise _student_error(error) from error
+        raise _physics_error(error) from error
 
 
 class SphereRequest(BaseModel):
-    position0: list[float] = Field(default=[0.8, 0.0, 0.1], min_length=3, max_length=3)
+    position0: list[float] = Field(default=[0.2, 0.0, 0.02], min_length=3, max_length=3)
     velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
     # Unit quaternion [w, x, y, z], body frame -> lab frame.
     orientation0: list[float] = Field(default=[1.0, 0.0, 0.0, 0.0], min_length=4, max_length=4)
     # Lab-frame angular velocity, rad/s.
-    angular_velocity0: list[float] = Field(default=[9.0, 0.0, 0.0], min_length=3, max_length=3)
+    angular_velocity0: list[float] = Field(default=[100.0, 0.0, 0.0], min_length=3, max_length=3)
     # Turntable rotation about +z, radians. State, so it evolves.
     turntable_angle0: float = Field(default=0.0)
-    duration: float = Field(default=100.0, gt=0)
-    dt: float = Field(default=0.01, gt=0)
+    duration: float = Field(default=60.0, gt=0)
+    dt: float = Field(default=0.001, gt=0)
     # Fixed properties of the model rather than part of the state, so these go
     # to TurntableParams. They also set the drawn sizes, echoed back in meta.
-    ball_radius: float = Field(default=0.1, gt=0)
-    ball_mass: float = Field(default=0.2, gt=0)
-    turntable_radius: float = Field(default=1.0, gt=0)
-    turntable_thickness: float = Field(default=0.08, gt=0)
+    ball_radius: float = Field(default=0.02, gt=0)
+    ball_mass: float = Field(default=0.024, gt=0)
+    turntable_radius: float = Field(default=0.32, gt=0)
+    turntable_thickness: float = Field(default=0.01, gt=0)
     # Signed: the turntable may spin either way, and 0 means stationary.
-    turntable_angular_velocity: float = Field(default=1.0)
+    turntable_angular_velocity: float = Field(default=9.6)
 
 
 @app.post("/api/sphere")
 def sphere_trajectory(request: SphereRequest) -> dict:
-    """Serves the sphere once src/jax_physics/sphere_stuff.py is implemented.
+    """Serves the sphere once src/jax_physics/sphere_on_turntable.py is implemented.
 
     Returns 501 until then. No placeholder trajectory is ever produced.
     """
@@ -99,4 +99,4 @@ def sphere_trajectory(request: SphereRequest) -> dict:
     except ContractError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:
-        raise _student_error(error) from error
+        raise _physics_error(error) from error

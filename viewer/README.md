@@ -1,7 +1,7 @@
 # Oscillator viewer
 
 A browser visualisation driven by the real simulation in
-`src/jax_physics/jax_stuff.py`. The viewer contains **no physics**: it asks for
+`src/jax_physics/harmonic_oscillator.py`. The viewer contains **no physics**: it asks for
 a trajectory, gets back plain numbers, and plays them.
 
 You do not need to know anything about frontend architecture to run this.
@@ -11,7 +11,7 @@ You do not need to know anything about frontend architecture to run this.
 ## Run it
 
 Two commands. The first is a one-time build step; repeat it whenever you change
-`jax_stuff.py`.
+`harmonic_oscillator.py`.
 
 ```bash
 # 1. compile your JAX oscillator to a 4.8 KiB artifact the browser can execute
@@ -26,7 +26,7 @@ Open <http://localhost:5173>. Press **Start**.
 ### Optional: the live-Python backend
 
 Lets the viewer call your code directly, with no export step, so edits to
-`jax_stuff.py` show up on reload.
+`harmonic_oscillator.py` show up on reload.
 
 ```bash
 uv run --group viewer uvicorn viewer.backend.server:app --port 8000 --reload
@@ -52,11 +52,11 @@ or two function names:
 
 | Model | File the viewer reads | Functions it calls |
 | --- | --- | --- |
-| oscillator | `src/jax_physics/jax_stuff.py` | `run_simulation`, `update` |
-| sphere | `src/jax_physics/sphere_stuff.py` | `run_sphere_simulation` |
+| oscillator | `src/jax_physics/harmonic_oscillator.py` | `run_simulation`, `update` |
+| sphere | `src/jax_physics/sphere_on_turntable.py` | `run_sphere_simulation` |
 
-Those paths are `SIM_PATH` in `backend/student_sim.py` and `SPHERE_PATH` in
-`backend/sphere.py`. Rename a file or a function and you get a
+Those paths are `OSCILLATOR_PATH` and `SPHERE_PATH`, both in
+`backend/sources.py`. Rename a file or a function and you get a
 `FileNotFoundError` or an `AttributeError` listing what it found instead —
 never silently wrong output.
 
@@ -128,8 +128,8 @@ orders components `(x, y, z, w)`.** That conversion lives in exactly one place,
 
 ## What you need to implement for the rotating sphere
 
-`run_sphere_simulation` lives in **`src/jax_physics/sphere_stuff.py`** — your
-directory, alongside `jax_stuff.py`. The viewer renders whatever it returns,
+`run_sphere_simulation` lives in **`src/jax_physics/sphere_on_turntable.py`** — your
+directory, alongside `harmonic_oscillator.py`. The viewer renders whatever it returns,
 with no changes needed on this side.
 
 ```python
@@ -168,11 +168,12 @@ Mostly done — one symbolic-shape artifact already serves every initial
 condition, duration, and timestep without re-export, so `npm run build` plus any
 static host would work today. What is left:
 
-1. **Re-export is manual.** Changing `jax_stuff.py` needs `export_model.py` run
+1. **Re-export is manual.** Changing `harmonic_oscillator.py` needs `export_model.py` run
    again. The UI shows the artifact's build timestamp so staleness is visible.
    A file-watcher or pre-commit hook would close this.
 2. **`k` and `m` are baked in** as constants until they become arguments.
-3. **float32 only.** Fine today, but float64 would need a different runtime.
+3. **float64 in the artifact, float32 from the Python backend.** The exporter enables x64 itself; the
+   oscillator file is untouched, so `/api/oscillator` still runs float32 and the two backends differ at ~1e-7.
 4. **The 14.8 MB WASM runtime** dominates the bundle (3.9 MB gzipped). Fine
    locally; worth a CDN or a trimmed build for real hosting.
 
@@ -191,15 +192,17 @@ reset, interpolation, and quaternion ordering.
 ## Layout
 
 ```
-src/jax_physics/            YOUR physics
-  jax_stuff.py              the oscillator
-  sphere_stuff.py           the sphere
+src/jax_physics/           the physics
+  harmonic_oscillator.py   the oscillator
+  sphere_on_turntable.py   the sphere
+  quaternions.py           quaternion algebra, shared
+  studies/                 standalone investigations, not loaded here
 
 viewer/                     transport and rendering only
   export_model.py          build step: your JAX -> ONNX
   backend/
-    loader.py              executes your files by path
-    student_sim.py         where the oscillator lives
+    loader.py              executes physics files by path
+    sources.py             where each model lives
     contract.py            shared rules both adapters obey
     oscillator.py          adapter: validate, call, convert to plain numbers
     sphere.py              adapter: the same four steps, plus |q| = 1

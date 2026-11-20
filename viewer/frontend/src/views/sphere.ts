@@ -1,6 +1,6 @@
 /** Rigid-sphere view.
  *
- *  All motion comes from src/jax_physics/sphere_stuff.py via the Python
+ *  All motion comes from src/jax_physics/sphere_on_turntable.py via the Python
  *  backend. Nothing here synthesises rotation: with no trajectory loaded the
  *  view shows a static POSE PREVIEW, labelled as such.
  *
@@ -11,7 +11,7 @@
 import * as THREE from "three";
 import ballTextureUrl from "../textures/red_and_yellow_RD.png";
 import type { Stage } from "../scene";
-import { button, el, scalarField, vectorField } from "../dom";
+import { button, el, scalarField, speedField, vectorField } from "../dom";
 import { assertUnitQuaternion, normalizeQuaternion, quatNorm, slerp, toThreeOrder } from "../quaternion";
 import { lowerBound, PlaybackClock } from "../playback";
 import type { QuatWXYZ, Trajectory, Vec3 } from "../types";
@@ -37,11 +37,31 @@ interface Geometry {
   turntablePosition: Vec3;
 }
 
+/** The small-turntable experiment. These are also the panel's default values, so the
+ *  "Turntable preset" button restores them after the fields have been edited. */
+const BALL_RADIUS = 0.02;
+
+const TURNTABLE_PRESET = {
+  // Resting on the table top (z = 0): the centre sits one radius above it.
+  position: [0.2, 0, BALL_RADIUS],
+  velocity: [0, 0, 0],
+  quaternion: [1, 0, 0, 0],
+  omega: [100, 0, 0],
+  turntableAngle: 0,
+  duration: 60,
+  dt: 0.001,
+  ballRadius: BALL_RADIUS,
+  ballMass: 0.024,
+  turntableRadius: 0.32,
+  turntableThickness: 0.01,
+  turntableSpin: 9.6,
+};
+
 const DEFAULT_GEOMETRY: Geometry = {
-  ballRadius: 0.1,
-  turntableRadius: 1.0,
-  turntableThickness: 0.08,
-  turntablePosition: [0, 0, -0.04],
+  ballRadius: TURNTABLE_PRESET.ballRadius,
+  turntableRadius: TURNTABLE_PRESET.turntableRadius,
+  turntableThickness: TURNTABLE_PRESET.turntableThickness,
+  turntablePosition: [0, 0, -TURNTABLE_PRESET.turntableThickness / 2],
 };
 
 export class SphereView {
@@ -53,26 +73,26 @@ export class SphereView {
   private trajectory: SphereTrajectory | null = null;
   private clock: PlaybackClock | null = null;
 
-  private readonly position = vectorField("initial ball position x₀ (m)", [0.8, 0, 0.1]);
-  private readonly velocity = vectorField("initial velocity v₀ (m/s)", [0, 0, 0]);
-  private readonly quaternion = vectorField("initial orientation q₀ [w, x, y, z]", [1, 0, 0, 0], 0.05);
+  private readonly position = vectorField("initial ball position x₀ (m)", TURNTABLE_PRESET.position);
+  private readonly velocity = vectorField("initial velocity v₀ (m/s)", TURNTABLE_PRESET.velocity);
+  private readonly quaternion = vectorField("initial orientation q₀ [w, x, y, z]", TURNTABLE_PRESET.quaternion, 0.05);
   // Lab frame, rad/s. A nonzero value here is what makes the sphere spin:
   // q̇ = ½ [0, ω] ⊗ q, so ω = 0 means the orientation never changes.
-  private readonly omega = vectorField("initial angular velocity ω₀ (rad/s, lab)", [9, 0, 0], 0.1);
-  private readonly duration = scalarField("duration (s)", 100, 0.5, 0.1);
-  private readonly dt = scalarField("integration dt (s)", 0.01, 0.001, 0.0001);
+  private readonly omega = vectorField("initial angular velocity ω₀ (rad/s, lab)", TURNTABLE_PRESET.omega, 0.1);
+  private readonly duration = scalarField("duration (s)", TURNTABLE_PRESET.duration, 0.5, 0.1);
+  private readonly dt = scalarField("integration dt (s)", TURNTABLE_PRESET.dt, 0.001, 0.0001);
   // Fixed model parameters, not state: these go to TurntableParams, and the
   // values the backend echoes back are what the scene is drawn at.
-  private readonly ballRadius = scalarField("ball radius (m)", 0.1, 0.05, 0.01);
+  private readonly ballRadius = scalarField("ball radius (m)", TURNTABLE_PRESET.ballRadius, 0.05, 0.01);
   // Affects the dynamics only; nothing about the ball is drawn differently.
-  private readonly ballMass = scalarField("ball mass (kg)", 0.2, 0.05, 0.001);
-  private readonly turntableRadius = scalarField("turntable radius (m)", 1.0, 0.1, 0.01);
-  private readonly turntableThickness = scalarField("turntable thickness (m)", 0.08, 0.01, 0.001);
-  private readonly turntableSpin = scalarField("turntable ω (rad/s, +z)", 1.0, 0.1);
-  private readonly turntableAngle = scalarField("initial turntable angle (rad)", 0, 0.1);
+  private readonly ballMass = scalarField("ball mass (kg)", TURNTABLE_PRESET.ballMass, 0.05, 0.001);
+  private readonly turntableRadius = scalarField("turntable radius (m)", TURNTABLE_PRESET.turntableRadius, 0.1, 0.01);
+  private readonly turntableThickness = scalarField("turntable thickness (m)", TURNTABLE_PRESET.turntableThickness, 0.01, 0.001);
+  private readonly turntableSpin = scalarField("turntable ω (rad/s, +z)", TURNTABLE_PRESET.turntableSpin, 0.1);
+  private readonly turntableAngle = scalarField("initial turntable angle (rad)", TURNTABLE_PRESET.turntableAngle, 0.1);
   private geometry: Geometry = { ...DEFAULT_GEOMETRY };
-  private readonly speedInput = el("input", {
-    type: "range", min: "0.1", max: "3", step: "0.1", value: "1",
+  private readonly speed = speedField((speed) => {
+    if (this.clock) this.clock.speed = speed;
   });
   private readonly status = el("p", { class: "status" }, ["pose preview — not a simulation"]);
   private readonly timeLabel = el("p", { class: "time" }, ["t = —"]);
@@ -80,14 +100,11 @@ export class SphereView {
 
   constructor(private readonly stage: Stage) {
     this.playButton.disabled = true;
-    this.speedInput.addEventListener("input", () => {
-      if (this.clock) this.clock.speed = Number(this.speedInput.value);
-    });
 
     this.panel.append(
       el("h2", {}, ["Rigid sphere"]),
       el("p", { class: "hint" }, [
-        "Motion is computed by your JAX code in src/jax_physics/sphere_stuff.py.",
+        "Motion is computed by your JAX code in src/jax_physics/sphere_on_turntable.py.",
       ]),
       this.position.row,
       this.velocity.row,
@@ -101,7 +118,7 @@ export class SphereView {
       this.turntableRadius.row,
       this.turntableThickness.row,
       this.turntableSpin.row,
-      el("label", { class: "field" }, [el("span", {}, ["playback speed"]), this.speedInput]),
+      this.speed.row,
       el("div", { class: "buttons" }, [
         button("Run simulation", () => void this.attemptSimulate()),
         this.playButton,
@@ -111,6 +128,7 @@ export class SphereView {
         button("Apply pose", () => this.applyPose()),
         button("Normalise", () => this.normalise()),
       ]),
+      el("div", { class: "buttons" }, [button("Turntable preset", () => this.applyPreset())]),
       el("p", { class: "hint" }, [
         "“Apply pose” just previews q₀ as a static orientation. It is not a simulation.",
       ]),
@@ -130,6 +148,24 @@ export class SphereView {
     this.build();
     this.frameToApparatus();
     this.applyPose();
+  }
+
+  /** Fill every input from TURNTABLE_PRESET and preview them. Does not run a simulation. */
+  private applyPreset(): void {
+    const p = TURNTABLE_PRESET;
+    this.position.write(p.position);
+    this.velocity.write(p.velocity);
+    this.quaternion.write(p.quaternion);
+    this.omega.write(p.omega);
+    this.turntableAngle.write(p.turntableAngle);
+    this.duration.write(p.duration);
+    this.dt.write(p.dt);
+    this.ballRadius.write(p.ballRadius);
+    this.ballMass.write(p.ballMass);
+    this.turntableRadius.write(p.turntableRadius);
+    this.turntableThickness.write(p.turntableThickness);
+    this.turntableSpin.write(p.turntableSpin);
+    this.applyPose(); // previews the new sizes, re-framing because the apparatus changed
   }
 
   private build(): void {
@@ -234,7 +270,7 @@ export class SphereView {
   }
 
   /** Fetch one trajectory. This is the only place simulation happens.
-   *  The backend answers 501 while sphere_stuff.py is unimplemented, and we
+   *  The backend answers 501 while sphere_on_turntable.py is unimplemented, and we
    *  say so rather than animating something invented. */
   private async attemptSimulate(): Promise<void> {
     this.setStatus("requesting sphere trajectory…", "busy");
@@ -262,7 +298,7 @@ export class SphereView {
 
       if (response.status === 501) {
         this.setStatus(
-          `not implemented yet — write src/jax_physics/sphere_stuff.py (${body.detail ?? ""})`,
+          `not implemented yet — write src/jax_physics/sphere_on_turntable.py (${body.detail ?? ""})`,
           "error",
         );
         return;
@@ -286,7 +322,7 @@ export class SphereView {
         velocities: body.ball_velocities,
         meta: body.meta,
       } as Trajectory);
-      this.clock.speed = Number(this.speedInput.value);
+      this.clock.speed = this.speed.read();
       // Draw at the sizes the model actually ran with, not the input fields.
       this.setGeometry(
         {

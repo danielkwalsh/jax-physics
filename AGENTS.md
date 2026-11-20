@@ -20,9 +20,9 @@ has to be technically rigorous and genuinely verified, and the author has to
 own and understand the significant decisions in it, because he will be asked
 about them.
 
-Currently: a 3D harmonic oscillator in `src/jax_physics/jax_stuff.py`,
+Currently: a 3D harmonic oscillator in `src/jax_physics/harmonic_oscillator.py`,
 integrated with forward Euler driven by `jax.lax.scan`; a rigid sphere on a
-rotating turntable with friction in `src/jax_physics/sphere_stuff.py`; and a
+rotating turntable with friction in `src/jax_physics/sphere_on_turntable.py`; and a
 browser viewer under `viewer/`.
 
 Clarity usually matters more than performance. Prefer the version that shows
@@ -65,7 +65,7 @@ Managed with `uv`. Python 3.13, pinned in `.python-version`.
 
 ```bash
 uv sync                                        # create/update .venv
-uv run src/jax_physics/jax_stuff.py            # run the oscillator
+uv run src/jax_physics/harmonic_oscillator.py            # run the oscillator
 uv run pytest                                  # boundary tests
 uv run ruff check . && uv run ruff format .
 cd viewer/frontend && npm test                 # frontend tests
@@ -89,12 +89,14 @@ viewer needs a new quantity, get it from the simulation.
 trajectory is computed once, before playback. Interpolation between samples is
 display-only and must never be presented as integration.
 
-**Precision depends on the entry point.** Running `jax_stuff.py` as a script
-gives float32; importing it through the `jax_physics` package gives float64,
-because `__init__` enables x64. The viewer loads simulation files by path
-specifically to reproduce the script's behaviour. This split is deliberate;
-changing which one wins is an architecture decision, so raise it rather than
-quietly resolving it.
+**Precision depends on the entry point.** Running a module that imports nothing
+from the package — `harmonic_oscillator.py` — as a script gives float32;
+importing it through `jax_physics` gives float64, because `__init__` enables
+x64. `sphere_on_turntable.py` escapes this by importing `quaternions`, so it is
+float64 either way. The ONNX artifact is float64: `export_model.py` enables x64
+itself before tracing (verified in onnxruntime-web). So the browser oscillator is
+float64 while the `/api/oscillator` backend and the script remain float32 unless
+`harmonic_oscillator.py` opts in; that file is the student's call.
 
 **CPU only.** There is no working JAX GPU backend on Apple Silicon. Don't
 suggest `jax-metal` (last released October 2024 against `jaxlib 0.4`) or

@@ -1,13 +1,12 @@
-"""Loads a student module from its file path.
+"""Loads a physics module from its file path.
 
 Used identically for the oscillator and the sphere, so there is exactly one
-way the viewer finds physics code: a hardcoded path to a file in
+way the viewer finds physics code: a path from `sources.py` to a file in
 `src/jax_physics/`, executed as a module.
 
-Loading by path rather than `import jax_physics.<name>` is deliberate. The
-package `__init__` enables x64, which would silently change float32 results to
-float64; the viewer should reproduce what running the script produces. It also
-keeps the viewer working while the package itself is mid-refactor.
+Loading by path rather than `import jax_physics.<name>` keeps the viewer
+working while the package is mid-refactor, and keeps the coupling to a single
+file rather than to the package's import graph.
 """
 
 import contextlib
@@ -35,8 +34,8 @@ def quiet_import():
         go.Figure.show = original_show
 
 
-class StudentModule:
-    """A lazily loaded handle on one of the student's files.
+class PhysicsModule:
+    """A lazily loaded handle on one of the physics files.
 
     The module is cached, but the cache is keyed on the file's modification
     time: editing the file on disk is enough to make the next call re-execute
@@ -65,7 +64,7 @@ class StudentModule:
             return self._module
 
         if not self.path.exists():
-            raise FileNotFoundError(f"student module not found at {self.path}")
+            raise FileNotFoundError(f"physics module not found at {self.path}")
 
         spec = importlib.util.spec_from_file_location(self.name, self.path)
         if spec is None or spec.loader is None:

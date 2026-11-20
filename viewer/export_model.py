@@ -1,6 +1,6 @@
 """Build step: compile the student's oscillator to ONNX for in-browser execution.
 
-Run this whenever `src/jax_physics/jax_stuff.py` changes. The exported artifact
+Run this whenever `src/jax_physics/harmonic_oscillator.py` changes. The exported artifact
 is a compiled snapshot of the physics at export time; the viewer surfaces the
 build timestamp so a stale model is visible rather than silent.
 
@@ -24,19 +24,24 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from viewer.backend import student_sim  # noqa: E402
+from viewer.backend import sources  # noqa: E402
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "frontend" / "public" / "models"
 MODEL_PATH = OUTPUT_DIR / "oscillator.onnx"
 META_PATH = OUTPUT_DIR / "oscillator.json"
-TOLERANCE = 1e-6
+TOLERANCE = 1e-12  # float64 agreement; float32 would need ~1e-6
 
 
 def main() -> int:
+    import jax
     import jax.numpy as jnp
     import jax2onnx
 
-    module = student_sim.load()
+    # The oscillator file never imports the jax_physics package, so x64 is off by default and the graph would
+    # trace as float32. The viewer owns this switch for the export; the student's file is not modified.
+    jax.config.update("jax_enable_x64", True)
+
+    module = sources.load()
 
     def simulate(x0, v0, times):
         """Exactly the student's entry point; no physics is redefined here."""
@@ -44,10 +49,14 @@ def main() -> int:
         return history["x"], history["v"]
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"converting {student_sim.SIM_PATH.name} -> {MODEL_PATH.name}")
+    print(f"converting {sources.OSCILLATOR_PATH.name} -> {MODEL_PATH.name}")
     jax2onnx.to_onnx(
         simulate,
-        [(3,), (3,), ("N",)],  # symbolic time axis
+        [
+            jax.ShapeDtypeStruct((3,), jnp.float64),
+            jax.ShapeDtypeStruct((3,), jnp.float64),
+            jax.ShapeDtypeStruct(("N",), jnp.float64),  # symbolic time axis
+        ],
         model_name="oscillator",
         export_mode="web",
         return_mode="file",
@@ -62,9 +71,9 @@ def main() -> int:
     input_names = [i.name for i in session.get_inputs()]
     output_names = [o.name for o in session.get_outputs()]
 
-    x0 = np.array([1.0, 0.5, -0.25], np.float32)
-    v0 = np.array([0.0, 0.3, 0.0], np.float32)
-    times = np.arange(0.0, 10.0, 0.01, dtype=np.float32)
+    x0 = np.array([1.0, 0.5, -0.25], np.float64)
+    v0 = np.array([0.0, 0.3, 0.0], np.float64)
+    times = np.arange(0.0, 10.0, 0.01, dtype=np.float64)
 
     got = session.run(None, dict(zip(input_names, [x0, v0, times], strict=True)))
     want_x, want_v = simulate(jnp.asarray(x0), jnp.asarray(v0), jnp.asarray(times))
@@ -82,11 +91,11 @@ def main() -> int:
         json.dumps(
             {
                 "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                "source": str(student_sim.SIM_PATH.relative_to(Path(__file__).resolve().parents[1])),
+                "source": str(sources.OSCILLATOR_PATH.relative_to(Path(__file__).resolve().parents[1])),
                 "input_names": input_names,
                 "output_names": output_names,
                 "output_order": ["positions", "velocities"],
-                "dtype": "float32",
+                "dtype": "float64",
                 "integrator": "forward_euler",
                 "verified_max_abs_error": max(error_x, error_v),
                 "tolerance": TOLERANCE,

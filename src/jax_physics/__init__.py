@@ -3,10 +3,14 @@
 Importing this package enables JAX's 64-bit mode, which must happen before any
 array is created.
 
-Be aware that this splits the behaviour of `jax_stuff.py` in two:
+Be aware that this splits the behaviour of a module that imports nothing from
+this package, such as `harmonic_oscillator.py`, in two:
 
-  uv run src/jax_physics/jax_stuff.py   ->  float32 (this file never runs)
-  import jax_physics.jax_stuff          ->  float64 (this file runs first)
+  uv run src/jax_physics/harmonic_oscillator.py  ->  float32 (this never runs)
+  import jax_physics.harmonic_oscillator         ->  float64 (this runs first)
+
+`sphere_on_turntable.py` is not affected: it imports `quaternions`, so the
+package initialises either way and both routes give float64.
 
 Same code, different numerics depending on how you start it. The browser viewer
 sidesteps the question by loading the module directly from its path, so it

@@ -10,7 +10,7 @@ The physics is hand-written and lives in `src/jax_physics/`. The viewer in
 
 ```bash
 uv sync
-uv run src/jax_physics/jax_stuff.py    # runs the oscillator, opens a plot
+uv run src/jax_physics/harmonic_oscillator.py    # runs the oscillator, opens a plot
 uv run pytest
 ```
 
@@ -20,8 +20,11 @@ uv run pytest
 
 ```
 src/jax_physics/
-    jax_stuff.py      3D harmonic oscillator: forward Euler driven by lax.scan
-    sphere_stuff.py   rigid sphere — stub, not written yet
+    harmonic_oscillator.py      3D harmonic oscillator: forward Euler driven by lax.scan
+    sphere_on_turntable.py
+                      rigid sphere on a rotating turntable, with friction
+    quaternions.py    quaternion algebra shared by the models
+    studies/          self-contained investigations, not loaded by the viewer
 viewer/               browser visualisation (see viewer/README.md)
 docs/                 the simulation/viewer contract and an export experiment
 tests/                tests for the viewer boundary, not for the physics
@@ -30,7 +33,7 @@ notebooks/            scratch work
 
 ## The oscillator
 
-`jax_stuff.py` integrates a mass on a spring in three dimensions. State is a
+`harmonic_oscillator.py` integrates a mass on a spring in three dimensions. State is a
 dict pytree, `{"x": (3,), "v": (3,)}`, and `spring_force` is elementwise — so
 it is really three independent oscillators sharing one `k` and `m`. Give it
 initial conditions on more than one axis and you get a Lissajous figure.
@@ -53,11 +56,11 @@ no Python runs while it plays. Details in [`viewer/README.md`](viewer/README.md)
 
 ## Things to know
 
-**Precision depends on how you start it.** `uv run src/jax_physics/jax_stuff.py`
-runs in **float32**. `import jax_physics.jax_stuff` runs in **float64**,
+**Precision depends on how you start it.** `uv run src/jax_physics/harmonic_oscillator.py`
+runs in **float32**. `import jax_physics.harmonic_oscillator` runs in **float64**,
 because the package `__init__` calls `jax.config.update("jax_enable_x64", True)`
 first. Same code, different numbers. Worth deciding deliberately — if you want
-float64 everywhere, put the config call at the top of `jax_stuff.py` itself.
+float64 everywhere, put the config call at the top of `harmonic_oscillator.py` itself.
 
 **Forward Euler is unconditionally unstable for oscillators.** Energy grows
 about 10.5% over the default 10-second run no matter how small `dt` gets;
@@ -72,7 +75,7 @@ state variables is sequential and latency-bound, the one workload a GPU is bad
 at. If a `vmap` over 10⁵ initial conditions ever gets slow, the same code runs
 unchanged on a cloud GPU with `jax[cuda12]`.
 
-## Known rough edges in jax_stuff.py
+## Known rough edges in harmonic_oscillator.py
 
 Flagged, not fixed — these are yours. Full detail with acceptance tests in
 [`docs/simulation_viewer_contract.md`](docs/simulation_viewer_contract.md) §6.

@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from viewer.backend import loader, oscillator, sphere, student_sim
+from viewer.backend import loader, oscillator, sources, sphere
 from viewer.backend.contract import ContractError, build_times
 
 REPO = Path(__file__).resolve().parents[1]
@@ -22,15 +22,15 @@ FRONTEND_SRC = REPO / "viewer" / "frontend" / "src"
 
 @pytest.fixture(scope="module")
 def module():
-    return student_sim.load()
+    return sources.load()
 
 
-def test_importing_the_student_module_is_silent(capfd):
+def test_importing_the_physics_module_is_silent(capfd):
     """The shim must neutralise the import-time print and fig.show()."""
-    student_sim.reset()
-    student_sim.load()
+    sources.reset()
+    sources.load()
     out, _ = capfd.readouterr()
-    assert out == "", f"importing the student module leaked stdout: {out[:200]!r}"
+    assert out == "", f"importing the physics module leaked stdout: {out[:200]!r}"
 
 
 def test_the_real_jax_simulator_is_invoked(module, monkeypatch):
@@ -147,23 +147,23 @@ def test_rendering_cannot_influence_the_integration_step():
 
 def test_the_viewer_finds_physics_only_by_hardcoded_path():
     """Both models are located the same way: one path, one named function."""
-    assert student_sim.SIM_PATH.name == "jax_stuff.py"
-    assert student_sim.SIM_PATH.parent.name == "jax_physics"
-    assert sphere.SPHERE_PATH.parent == student_sim.SIM_PATH.parent
+    assert sources.OSCILLATOR_PATH.name == "harmonic_oscillator.py"
+    assert sources.OSCILLATOR_PATH.parent.name == "jax_physics"
+    assert sphere.SPHERE_PATH.parent == sources.OSCILLATOR_PATH.parent
     assert sphere.ENTRY_POINT == "run_sphere_simulation"
 
 
 def test_a_renamed_entry_point_fails_loudly(module, monkeypatch):
     monkeypatch.delattr(module, "run_simulation")
     with pytest.raises(AttributeError, match="run_simulation"):
-        student_sim._oscillator.entry_point("run_simulation")
+        sources.oscillator_module.entry_point("run_simulation")
 
 
 def test_entry_point_resolves_a_dotted_path(tmp_path):
     """An alternative constructor on a class must be as reachable as a function."""
     path = tmp_path / "dotted.py"
     path.write_text("class State:\n    @classmethod\n    def from_components(cls, a):\n        return ('built', a)\n")
-    handle = loader.StudentModule(path, "dotted_student_module")
+    handle = loader.PhysicsModule(path, "dotted_physics_module")
 
     assert handle.entry_point("State.from_components")(1) == ("built", 1)
 
@@ -176,16 +176,16 @@ def test_entry_point_resolves_a_dotted_path(tmp_path):
 def test_entry_point_rejects_a_non_callable(tmp_path):
     path = tmp_path / "notcallable.py"
     path.write_text("TIMESTEP = 0.01\n")
-    handle = loader.StudentModule(path, "notcallable_student_module")
+    handle = loader.PhysicsModule(path, "notcallable_physics_module")
     with pytest.raises(AttributeError, match="is not callable"):
         handle.entry_point("TIMESTEP")
 
 
-def test_editing_a_student_file_is_picked_up_without_a_restart(tmp_path):
+def test_editing_a_physics_file_is_picked_up_without_a_restart(tmp_path):
     """A long-running server must not serve the version it first imported."""
     path = tmp_path / "edited.py"
     path.write_text("VALUE = 1\n")
-    handle = loader.StudentModule(path, "edited_student_module")
+    handle = loader.PhysicsModule(path, "edited_physics_module")
     assert handle.load().VALUE == 1
 
     # st_mtime has coarse resolution on some filesystems; step it explicitly
@@ -199,10 +199,10 @@ def test_editing_a_student_file_is_picked_up_without_a_restart(tmp_path):
 # --- sphere scaffold -------------------------------------------------------
 
 
-def test_sphere_physics_lives_in_the_student_directory():
-    """The dynamics are the student's. The viewer only transports them."""
-    assert sphere.SPHERE_PATH.exists(), "the student's sphere file should be present"
-    assert sphere.SPHERE_PATH.parts[-3:] == ("src", "jax_physics", "sphere_stuff.py")
+def test_sphere_physics_lives_in_the_physics_package():
+    """The dynamics live in jax_physics. The viewer only transports them."""
+    assert sphere.SPHERE_PATH.exists(), "the sphere model should be present"
+    assert sphere.SPHERE_PATH.parts[-3:] == ("src", "jax_physics", "sphere_on_turntable.py")
 
     # Comments and error messages are allowed to discuss dynamics; executable
     # lines are not, so strip anything that is purely a comment before looking.
@@ -444,10 +444,10 @@ def test_params_reach_the_student_as_a_plain_float(monkeypatch):
     assert fake.params_calls == [
         {
             "ball_radius": 0.25,
-            "ball_mass": 0.2,
-            "turntable_radius": 1.0,
+            "ball_mass": 0.024,
+            "turntable_radius": 0.32,
             "turntable_thickness": 0.1,
-            "turntable_angular_velocity": 1.0,
+            "turntable_angular_velocity": 9.6,
         }
     ], "parameters go by keyword, so inserting one cannot shift the others"
     for value in fake.params_calls[0].values():
@@ -485,7 +485,7 @@ def test_a_missing_params_factory_explains_what_to_write(monkeypatch):
     class NoParams(_FakeSphereModule):
         def entry_point(self, name):
             if name == sphere.PARAMS_FACTORY:
-                raise AttributeError("sphere_stuff.py must define `SphereParams`; found []")
+                raise AttributeError("sphere_on_turntable.py must define `SphereParams`; found []")
             return super().entry_point(name)
 
     monkeypatch.setattr(sphere, "_sphere", NoParams(_sphere_history(99)))
@@ -497,7 +497,7 @@ def test_a_missing_state_factory_explains_what_to_write(monkeypatch):
     class NoFactory(_FakeSphereModule):
         def entry_point(self, name):
             if name == sphere.STATE_FACTORY:
-                raise AttributeError(f"sphere_stuff.py must define `{name}`; found []")
+                raise AttributeError(f"sphere_on_turntable.py must define `{name}`; found []")
             return self.run
 
     monkeypatch.setattr(sphere, "_sphere", NoFactory(_sphere_history(99)))
@@ -524,6 +524,7 @@ def test_no_javascript_physics_model_exists():
 def test_exported_model_matches_the_jax_simulator(module):
     """The browser path must agree with local JAX to the documented tolerance."""
     ort = pytest.importorskip("onnxruntime")
+    import jax
     import jax.numpy as jnp
 
     session = ort.InferenceSession(
@@ -531,13 +532,14 @@ def test_exported_model_matches_the_jax_simulator(module):
         providers=["CPUExecutionProvider"],
     )
     names = [i.name for i in session.get_inputs()]
-    x0 = np.array([1.0, 0.5, -0.25], np.float32)
-    v0 = np.array([0.0, 0.3, 0.0], np.float32)
-    times = build_times(10.0, 0.01)
+    x0 = np.array([1.0, 0.5, -0.25], np.float64)
+    v0 = np.array([0.0, 0.3, 0.0], np.float64)
+    times = np.arange(0.0, 10.0, 0.01, dtype=np.float64)
 
     got = session.run(None, dict(zip(names, [x0, v0, times], strict=True)))
-    want = module.run_simulation(module.update, {"x": jnp.asarray(x0), "v": jnp.asarray(v0)}, times)
+    with jax.enable_x64(True):
+        want = module.run_simulation(module.update, {"x": jnp.asarray(x0), "v": jnp.asarray(v0)}, jnp.asarray(times))
 
     # Output order, not output names: loop_out_1 is positions. Pinned here.
-    assert np.abs(got[0] - np.asarray(want["x"])).max() < 1e-6
-    assert np.abs(got[1] - np.asarray(want["v"])).max() < 1e-6
+    assert np.abs(got[0] - np.asarray(want["x"])).max() < 1e-12
+    assert np.abs(got[1] - np.asarray(want["v"])).max() < 1e-12

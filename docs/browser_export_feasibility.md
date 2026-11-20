@@ -141,13 +141,15 @@ realistic — no Python at runtime.
 ## Limitations and maintenance cost
 
 1. **Re-export on physics change.** The artifact is a compiled snapshot. Edit
-   `jax_stuff.py` and you must re-run `viewer/export_model.py`. The viewer
+   `harmonic_oscillator.py` and you must re-run `viewer/export_model.py`. The viewer
    displays the artifact's build timestamp so a stale model is visible, and the
    Python backend always runs live code for comparison.
 2. **`k` and `m` are baked in as constants**, because they are module globals.
    Making them arguments (contract §6c) would turn them into graph inputs.
-3. **float32 only.** Matches the script's behaviour today; float64 through ONNX
-   Runtime Web is not reliably supported.
+3. **float64 export (updated).** The exporter enables x64 and traces float64 inputs; the
+   graph uses only Add/Gather/Loop/Shape/Slice/Squeeze and runs correctly in onnxruntime-web
+   (WASM) and native onnxruntime, agreeing with JAX to ~2e-16. Earlier text claiming float64
+   is unsupported was an unverified assumption. Other ops were not tested.
 4. **Output names are misleading** — `loop_out_1` is positions, `loop_out_0` is
    velocities. Always index by `session.outputNames` order, never by name. The
    adapter does this and the behaviour is pinned by a test.

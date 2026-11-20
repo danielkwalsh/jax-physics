@@ -71,7 +71,7 @@ class TurntableParams:
     # force functions so they can be fitted or optimised over later: a value
     # buried in a function body is invisible to jax.grad as a parameter.
     gravity: jax.Array = 9.81
-    mu_static: jax.Array = 0.3
+    mu_static: jax.Array = 0.05
     mu_kinetic: jax.Array = 0.3
     # Relative speed below which the static branch is used, and the exponent
     # shaping the ramp within it. Regularisation of an otherwise
@@ -101,7 +101,7 @@ class TurntableParams:
 # ---------------------------------------------------------------------------
 
 def turntable_angular_velocity(time, params):
-    return params.turntable_angular_velocity - 0.19 * jnp.exp(-time/16) * jnp.sin(2*jnp.pi/16.25*time)
+    return params.turntable_angular_velocity # params.turntable_angular_velocity - 0.19 * jnp.exp(-time/16) * jnp.sin(2*jnp.pi/16.25*time)
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +192,8 @@ def run_sphere_simulation(initial_state, params, times):
         ball_position (N,3), ball_velocity (N,3), ball_orientation (N,4),
         ball_angular_velocity (N,3), turntable_angle (N,).
 
-        If you drive this with jax.lax.scan the way jax_stuff.py does, you will
+        If you drive this with jax.lax.scan the way harmonic_oscillator.py
+        does, you will
         get N-1 rows and the initial state will be missing. That is fine — the
         adapter checks for both lengths and pairs the timestamps correctly
         either way.

@@ -1,7 +1,7 @@
 /** Browser-native backend: runs the student's exported JAX graph in WASM.
  *
  *  The artifact in public/models/oscillator.onnx is produced by
- *  `viewer/export_model.py` from src/jax_physics/jax_stuff.py. There is no
+ *  `viewer/export_model.py` from src/jax_physics/harmonic_oscillator.py. There is no
  *  JavaScript reimplementation of the oscillator here or anywhere else —
  *  this file only marshals tensors in and out.
  *
@@ -83,9 +83,9 @@ export class OnnxBackend implements TrajectorySource {
     const [session, meta] = await Promise.all([this.getSession(), this.getMeta()]);
 
     const feeds: Record<string, ort.Tensor> = {};
-    feeds[session.inputNames[0]] = new ort.Tensor("float32", Float32Array.from(request.x0), [3]);
-    feeds[session.inputNames[1]] = new ort.Tensor("float32", Float32Array.from(request.v0), [3]);
-    feeds[session.inputNames[2]] = new ort.Tensor("float32", times, [times.length]);
+    feeds[session.inputNames[0]] = new ort.Tensor("float64", Float64Array.from(request.x0), [3]);
+    feeds[session.inputNames[1]] = new ort.Tensor("float64", Float64Array.from(request.v0), [3]);
+    feeds[session.inputNames[2]] = new ort.Tensor("float64", times, [times.length]);
 
     const results = await session.run(feeds);
 
@@ -101,8 +101,8 @@ export class OnnxBackend implements TrajectorySource {
 
     return assertTrajectory({
       times: alignTimes(times, rows),
-      positions: toVec3Array(positionsTensor.data as Float32Array, rows),
-      velocities: toVec3Array(velocitiesTensor.data as Float32Array, rows),
+      positions: toVec3Array(positionsTensor.data as Float64Array, rows),
+      velocities: toVec3Array(velocitiesTensor.data as Float64Array, rows),
       meta: {
         dt: request.dt,
         duration: request.duration,

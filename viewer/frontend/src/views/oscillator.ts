@@ -7,7 +7,7 @@
 import * as THREE from "three";
 import type { Stage } from "../scene";
 import { PlaybackClock } from "../playback";
-import { button, el, scalarField, vectorField } from "../dom";
+import { button, el, scalarField, speedField, vectorField } from "../dom";
 import { OnnxBackend } from "../backends/onnx";
 import { HttpBackend } from "../backends/http";
 import type { Trajectory, TrajectorySource, Vec3 } from "../types";
@@ -28,8 +28,8 @@ export class OscillatorView {
   private readonly v0 = vectorField("initial velocity v₀ (m/s)", [0, 0.3, 0]);
   private readonly duration = scalarField("duration (s)", 10, 0.5, 0.1);
   private readonly dt = scalarField("integration dt (s)", 0.01, 0.001, 0.0001);
-  private readonly speedInput = el("input", {
-    type: "range", min: "0.1", max: "3", step: "0.1", value: "1",
+  private readonly speed = speedField((speed) => {
+    if (this.clock) this.clock.speed = speed;
   });
   private readonly backendSelect = el("select");
   private readonly status = el("p", { class: "status" }, ["idle"]);
@@ -45,20 +45,19 @@ export class OscillatorView {
       this.showProvenance();
       this.run();
     });
-    this.speedInput.addEventListener("input", () => {
-      if (this.clock) this.clock.speed = Number(this.speedInput.value);
-    });
 
     this.panel.append(
       el("h2", {}, ["Harmonic oscillator"]),
-      el("p", { class: "hint" }, ["Motion is computed by your JAX code in src/jax_physics/jax_stuff.py."]),
+      el("p", { class: "hint" }, [
+        "Motion is computed by your JAX code in src/jax_physics/harmonic_oscillator.py.",
+      ]),
       el("label", { class: "field" }, [el("span", {}, ["backend"]), this.backendSelect]),
       this.provenance,
       this.x0.row,
       this.v0.row,
       this.duration.row,
       this.dt.row,
-      el("label", { class: "field" }, [el("span", {}, ["playback speed"]), this.speedInput]),
+      this.speed.row,
       el("div", { class: "buttons" }, [button("Run simulation", () => this.run()), this.playButton, this.resetButton]),
       this.timeLabel,
       this.status,
@@ -101,7 +100,7 @@ export class OscillatorView {
       });
       this.trajectory = trajectory;
       this.clock = new PlaybackClock(trajectory);
-      this.clock.speed = Number(this.speedInput.value);
+      this.clock.speed = this.speed.read();
       this.drawPath(trajectory);
       this.playButton.disabled = false;
       this.playButton.textContent = "Start";

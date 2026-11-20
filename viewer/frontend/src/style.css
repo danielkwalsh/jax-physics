@@ -100,3 +100,19 @@ h3 { font-size: 0.8rem; margin: 1.25rem 0 0.4rem; text-transform: uppercase; let
 .status.ok { color: #7fd3a4; }
 .status.busy { color: var(--accent); }
 .status.error { color: #f08a8a; border-color: #5a2b2b; }
+
+/* Playback speed: a tick marks 1x (real time). The thumb is ~16px wide, so its centre travels
+   (100% - 16px) and the tick is placed on that same span. */
+.speed-field { flex-wrap: wrap; }
+.speed-field > span:first-child { flex: 1 1 auto; }
+.speed-track { position: relative; flex: 1 0 100%; min-width: 0; padding-bottom: 0.9rem; }
+.speed-track input[type="range"] { width: 100%; margin: 0; }
+.speed-tick {
+  position: absolute; bottom: 0; width: 0;
+  left: calc(8px + (100% - 16px) * var(--frac));
+  border-left: 1px solid var(--muted); height: 0.9rem;
+}
+.speed-tick span { position: absolute; top: 0.35rem; left: 0; transform: translateX(-50%); font-size: 0.65rem; color: var(--muted); }
+.speed-readout { flex: 0 0 2.6rem !important; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.speed-readout.real-time { color: var(--accent, #7fd18b); }
+.speed-reset { padding: 0.15rem 0.5rem; font-size: 0.75rem; }

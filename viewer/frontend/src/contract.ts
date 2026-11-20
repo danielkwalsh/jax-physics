@@ -5,7 +5,7 @@ import { ContractError, type Trajectory, type Vec3 } from "./types";
 
 /** The time grid, built exactly as the student's script does:
  *  `np.arange(0, duration, dt)`. */
-export function buildTimes(duration: number, dt: number): Float32Array {
+export function buildTimes(duration: number, dt: number): Float64Array {
   if (!Number.isFinite(duration) || duration <= 0) {
     throw new ContractError(`duration must be positive and finite, got ${duration}`);
   }
@@ -18,8 +18,8 @@ export function buildTimes(duration: number, dt: number): Float32Array {
   const n = Math.ceil(duration / dt);
   if (n > 200_000) throw new ContractError(`requested ${n} steps exceeds the 200000 limit`);
 
-  const times = new Float32Array(n);
-  for (let i = 0; i < n; i++) times[i] = Math.fround(i * dt);
+  const times = new Float64Array(n);
+  for (let i = 0; i < n; i++) times[i] = i * dt;
   return times;
 }
 
