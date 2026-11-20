@@ -183,6 +183,25 @@ print(sigma_alpha)
 print(f"Is alpha estimate within 2 standard deviations of actual? Answer: { 'Yes' if jnp.abs(alpha_final - alpha_true) <= 2*sigma_alpha else 'No'}")
 
 
+####### PART 4 #######
+# Compute the sensitivity at my fitted diffusivity
+sensitivity_field = jax.jacfwd(forward_simulation, argnums=1)
+evaluated_sensitivity_field = sensitivity_field(T0, alpha_final, h, dt, N)[-1]
+expected_fischer_info = evaluated_sensitivity_field**2 / sigma**2
+
+sigma_new = 1.0 / jnp.sqrt(hessian + expected_fischer_info)
+
+best_new_measurement_indices = jnp.unravel_index(jnp.argmin(sigma_new), sigma_new.shape)
+best_new_measurement_coordinates = (X[*best_new_measurement_indices], Y[*best_new_measurement_indices])
+expected_new_standard_deviation = sigma_new[*best_new_measurement_indices]
+expected_uncertainty_with_one_more_measurement_at_old_location = sigma_new[16,16]
+
+print(f"best_new_measurement_indices: {best_new_measurement_indices}")
+print(f"best_new_measurement_coordinates: {best_new_measurement_coordinates}")
+print(f"expected_new_standard_deviation: {expected_new_standard_deviation}")
+print(f"expected_uncertainty_with_one_more_measurement_at_old_location: {expected_uncertainty_with_one_more_measurement_at_old_location}")
+print(f"percent reduction in uncertainty: {100*(1 - expected_new_standard_deviation/sigma_alpha)}%")
+
 import plotly.express as px
 
 
