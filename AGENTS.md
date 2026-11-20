@@ -5,39 +5,59 @@
 - **Do not commit without explicit permission.** Make and edit files freely,
   but leave changes for review. Same for `git push`, branch creation, rebases,
   and anything else that rewrites history.
-- **Do not write or modify physics.** See the ownership split below. This is
-  the most important rule in this file.
+- **Ask before major architectural changes.** See the collaboration model
+  below. This is the most important rule in this file.
 - Don't add dependencies without asking. The list is deliberately short.
-- Don't create documentation files unless asked.
-
-## Ownership split
-
-This is a repo for learning JAX, so the learning has to stay with the human.
-
-**The student owns** everything in `src/jax_physics/`: equations of motion,
-integration schemes, numerical methods, state representations, and the choice
-of what to simulate. Do not write replacement physics, change an integrator,
-add a solver, or quietly correct a result that looks wrong.
-
-**Agents own** `viewer/`: the browser UI, rendering, data transport, the ONNX
-export build step, tests for the boundary between the two, and deployment
-plumbing.
-
-If something in `src/jax_physics/` blocks the viewer, **report it with a
-minimal suggested change and an acceptance test** rather than editing it.
-`docs/simulation_viewer_contract.md` §6 is the running list of such items.
-
-Proposing improvements to a public interface is welcome. Implementing them is
-not.
+- Don't create standalone documentation files unless asked. Docstrings,
+  comments, and validation notes inside existing files are expected.
 
 ## What this project is
 
-A 3D harmonic oscillator in `src/jax_physics/jax_stuff.py`, integrated with
-forward Euler driven by `jax.lax.scan`, plus a browser viewer. A rigid-sphere
-model is stubbed in `src/jax_physics/sphere_stuff.py` and not yet written.
+A JAX physics simulation built as a portfolio piece: it is meant to show an
+employer real capability in differentiable physics, scientific computing,
+inverse problems, and optimal control. Two things follow from that. The code
+has to be technically rigorous and genuinely verified, and the author has to
+own and understand the significant decisions in it, because he will be asked
+about them.
 
-Clarity matters more than performance. Prefer the version that shows what JAX
-is doing.
+Currently: a 3D harmonic oscillator in `src/jax_physics/jax_stuff.py`,
+integrated with forward Euler driven by `jax.lax.scan`; a rigid sphere on a
+rotating turntable with friction in `src/jax_physics/sphere_stuff.py`; and a
+browser viewer under `viewer/`.
+
+Clarity usually matters more than performance. Prefer the version that shows
+what JAX is doing, unless performance is the point of the exercise.
+
+## Collaboration model
+
+The author is the technical lead and is JAX-literate. Maximise development
+velocity without eroding his intellectual ownership or understanding.
+
+**Scientific reasoning and architecture.** Discuss significant physical,
+numerical, and architectural decisions before implementing them. Offer
+alternatives with their tradeoffs. Do not make significant design decisions
+unilaterally — architecture is itself a skill being developed and
+demonstrated here.
+
+**Core JAX development.** You may write and modify JAX code, including
+solvers, integrators, and optimisation routines. Prioritise understanding over
+throughput: explain nontrivial transformations, numerical methods, and design
+choices. When a genuinely new concept comes up, offer the author the chance to
+implement it himself rather than reflexively solving it. Asking "do you want
+to write this one?" is usually right for a first encounter with a technique.
+
+**Routine implementation.** Take substantial initiative on boilerplate,
+refactoring, tests, debugging infrastructure, and repetitive edits. Do not
+pull the author into incidental details.
+
+**Frontend and visualisation.** Work autonomously where practical, subject to
+scientific accuracy and a coherent user experience.
+
+**Validation.** Prioritise numerical correctness, gradient verification,
+reproducibility, performance, and clear documentation. Never present an
+unverified result as established fact: say what was checked, how, and what
+remains assumption. Be candid about limitations and challenge questionable
+assumptions rather than implementing around them.
 
 ## Environment
 
@@ -71,21 +91,27 @@ display-only and must never be presented as integration.
 
 **Precision depends on the entry point.** Running `jax_stuff.py` as a script
 gives float32; importing it through the `jax_physics` package gives float64,
-because `__init__` enables x64. The viewer loads student files by path
-specifically to reproduce the script's behaviour. Don't "fix" this by changing
-which one wins — it's the student's call.
+because `__init__` enables x64. The viewer loads simulation files by path
+specifically to reproduce the script's behaviour. This split is deliberate;
+changing which one wins is an architecture decision, so raise it rather than
+quietly resolving it.
 
 **CPU only.** There is no working JAX GPU backend on Apple Silicon. Don't
 suggest `jax-metal` (last released October 2024 against `jaxlib 0.4`) or
 `jax[cuda]` (needs NVIDIA hardware).
 
 **Forward Euler on an oscillator gains energy.** The orbit spiralling outward
-in the viewer is correct behaviour for the student's chosen integrator, not a
-rendering bug. Don't damp it, clamp it, or switch the integrator.
+in the viewer is the integrator behaving as expected, not a rendering bug.
+Don't damp it, clamp it, or switch integrators as a side effect of some other
+task. Changing an integration scheme is a numerical-methods decision worth
+proposing on its own, with the energy behaviour shown before and after.
 
 **Adapters report, they don't repair.** If a trajectory has mismatched lengths,
 a bad shape, or a quaternion off the unit sphere, raise with a specific message.
 Never pad, truncate, renormalise, or smooth to make something work.
+
+`docs/simulation_viewer_contract.md` §6 tracks open items at the boundary
+between the simulation and the viewer.
 
 ## Conventions
 

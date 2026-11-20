@@ -9,7 +9,7 @@
  */
 
 import * as THREE from "three";
-import ballTextureUrl from "../textures/black_and_white_RD.png";
+import ballTextureUrl from "../textures/red_and_yellow_RD.png";
 import type { Stage } from "../scene";
 import { button, el, scalarField, vectorField } from "../dom";
 import { assertUnitQuaternion, normalizeQuaternion, quatNorm, slerp, toThreeOrder } from "../quaternion";
@@ -38,7 +38,7 @@ interface Geometry {
 }
 
 const DEFAULT_GEOMETRY: Geometry = {
-  ballRadius: 0.15,
+  ballRadius: 0.1,
   turntableRadius: 1.0,
   turntableThickness: 0.08,
   turntablePosition: [0, 0, -0.04],
@@ -53,17 +53,17 @@ export class SphereView {
   private trajectory: SphereTrajectory | null = null;
   private clock: PlaybackClock | null = null;
 
-  private readonly position = vectorField("initial ball position x₀ (m)", [0.4, 0, 0.15]);
+  private readonly position = vectorField("initial ball position x₀ (m)", [0.8, 0, 0.1]);
   private readonly velocity = vectorField("initial velocity v₀ (m/s)", [0, 0, 0]);
   private readonly quaternion = vectorField("initial orientation q₀ [w, x, y, z]", [1, 0, 0, 0], 0.05);
   // Lab frame, rad/s. A nonzero value here is what makes the sphere spin:
   // q̇ = ½ [0, ω] ⊗ q, so ω = 0 means the orientation never changes.
-  private readonly omega = vectorField("initial angular velocity ω₀ (rad/s, lab)", [0, 0, 2], 0.1);
-  private readonly duration = scalarField("duration (s)", 10, 0.5, 0.1);
+  private readonly omega = vectorField("initial angular velocity ω₀ (rad/s, lab)", [9, 0, 0], 0.1);
+  private readonly duration = scalarField("duration (s)", 100, 0.5, 0.1);
   private readonly dt = scalarField("integration dt (s)", 0.01, 0.001, 0.0001);
   // Fixed model parameters, not state: these go to TurntableParams, and the
   // values the backend echoes back are what the scene is drawn at.
-  private readonly ballRadius = scalarField("ball radius (m)", 0.15, 0.05, 0.01);
+  private readonly ballRadius = scalarField("ball radius (m)", 0.1, 0.05, 0.01);
   // Affects the dynamics only; nothing about the ball is drawn differently.
   private readonly ballMass = scalarField("ball mass (kg)", 0.2, 0.05, 0.001);
   private readonly turntableRadius = scalarField("turntable radius (m)", 1.0, 0.1, 0.01);
@@ -128,6 +128,7 @@ export class SphereView {
     );
 
     this.build();
+    this.frameToApparatus();
     this.applyPose();
   }
 
@@ -158,8 +159,14 @@ export class SphereView {
     this.turntable.add(disk);
     this.turntable.position.set(...turntablePosition);
     this.stage.content.add(this.turntable);
+  }
 
-    this.stage.frameTo(Math.max(turntableRadius, ballRadius) * 1.8);
+  /** Point the camera at the apparatus. Deliberately not called on a run: a
+   *  run reuses whatever view the user has orbited to. */
+  private frameToApparatus(): void {
+    const { ballRadius, turntableRadius, turntablePosition } = this.geometry;
+    // The true extent of the apparatus; frameTo supplies the margin.
+    this.stage.frameTo(Math.max(Math.hypot(...turntablePosition) + turntableRadius, ballRadius));
   }
 
   /** Adopt new drawn sizes. Callers that rebuild anyway pass rebuild=false. */
@@ -167,7 +174,11 @@ export class SphereView {
     const next = { ...this.geometry, ...geometry };
     if (JSON.stringify(next) === JSON.stringify(this.geometry)) return;
     this.geometry = next;
-    if (rebuild) this.build();
+    if (rebuild) {
+      // A size change is a deliberate edit to the apparatus, so re-frame.
+      this.build();
+      this.frameToApparatus();
+    }
   }
 
   /** Read the geometry fields, for previewing before a run. */
@@ -372,8 +383,6 @@ export class SphereView {
   /** The path the sphere's centre travels, so translation is readable. */
   private drawPath(positions: Vec3[]): void {
     this.build();
-    let extent = Math.max(this.geometry.turntableRadius, this.geometry.ballRadius);
-    for (const p of positions) extent = Math.max(extent, Math.hypot(p[0], p[1], p[2]));
     if (positions.length > 1) {
       this.stage.content.add(
         new THREE.Line(
@@ -382,7 +391,6 @@ export class SphereView {
         ),
       );
     }
-    this.stage.frameTo(extent + this.geometry.ballRadius * 1.6);
   }
 
   private setStatus(text: string, kind: "ok" | "busy" | "error"): void {

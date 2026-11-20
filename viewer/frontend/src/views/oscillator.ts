@@ -21,6 +21,7 @@ export class OscillatorView {
   private clock: PlaybackClock | null = null;
   private trajectory: Trajectory | null = null;
   private marker: THREE.Mesh | null = null;
+  private framed = false;
   private backend: TrajectorySource = BACKENDS[0];
 
   private readonly x0 = vectorField("initial position x₀ (m)", [1, 0.5, -0.25]);
@@ -125,9 +126,14 @@ export class OscillatorView {
     );
     this.stage.content.add(line);
 
-    let radius = 0.5;
-    for (const p of trajectory.positions) radius = Math.max(radius, Math.hypot(p[0], p[1], p[2]));
-    this.stage.frameTo(radius);
+    // Only the first run frames. The orbit's extent is not known until a
+    // trajectory exists, but later runs keep whatever view the user set.
+    if (!this.framed) {
+      let radius = 0.5;
+      for (const p of trajectory.positions) radius = Math.max(radius, Math.hypot(p[0], p[1], p[2]));
+      this.stage.frameTo(radius);
+      this.framed = true;
+    }
   }
 
   private togglePlay(): void {

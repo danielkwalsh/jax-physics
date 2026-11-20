@@ -66,19 +66,19 @@ def oscillator_trajectory(request: OscillatorRequest) -> dict:
 
 
 class SphereRequest(BaseModel):
-    position0: list[float] = Field(default=[0.4, 0.0, 0.15], min_length=3, max_length=3)
+    position0: list[float] = Field(default=[0.8, 0.0, 0.1], min_length=3, max_length=3)
     velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
     # Unit quaternion [w, x, y, z], body frame -> lab frame.
     orientation0: list[float] = Field(default=[1.0, 0.0, 0.0, 0.0], min_length=4, max_length=4)
     # Lab-frame angular velocity, rad/s.
-    angular_velocity0: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
+    angular_velocity0: list[float] = Field(default=[9.0, 0.0, 0.0], min_length=3, max_length=3)
     # Turntable rotation about +z, radians. State, so it evolves.
     turntable_angle0: float = Field(default=0.0)
-    duration: float = Field(default=10.0, gt=0)
+    duration: float = Field(default=100.0, gt=0)
     dt: float = Field(default=0.01, gt=0)
     # Fixed properties of the model rather than part of the state, so these go
     # to TurntableParams. They also set the drawn sizes, echoed back in meta.
-    ball_radius: float = Field(default=0.15, gt=0)
+    ball_radius: float = Field(default=0.1, gt=0)
     ball_mass: float = Field(default=0.2, gt=0)
     turntable_radius: float = Field(default=1.0, gt=0)
     turntable_thickness: float = Field(default=0.08, gt=0)

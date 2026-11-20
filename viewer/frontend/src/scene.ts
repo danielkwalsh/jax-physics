@@ -20,6 +20,9 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 /** Lab-frame vertical. The single place the viewer states which axis is up. */
 export const UP = new THREE.Vector3(0, 0, 1);
 
+/** Breathing room around a framed scene. 1.0 would touch the canvas edges. */
+const FRAMING_MARGIN = 1.08;
+
 export interface Stage {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
@@ -106,10 +109,17 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     clearContent() {
       content.clear();
     },
-    /** Pull the camera back far enough that `radius` metres stay in frame. */
+    /** Place the camera so a sphere of `radius` metres just fills the view. */
     frameTo(radius: number) {
-      const r = Math.max(radius, 0.5);
-      const distance = (r * 2.4) / Math.tan((camera.fov * Math.PI) / 360);
+      const r = Math.max(radius, 1e-3);
+      // Fit against whichever axis is tighter. Only the vertical field of
+      // view is fixed; the horizontal one follows from the aspect ratio, so a
+      // canvas taller than it is wide is limited horizontally instead.
+      const vertical = (camera.fov * Math.PI) / 360;
+      const horizontal = Math.atan(Math.tan(vertical) * camera.aspect);
+      // Distance at which a sphere of radius r subtends that half-angle: the
+      // view edge is tangent to the sphere, hence sine rather than tangent.
+      const distance = (r * FRAMING_MARGIN) / Math.sin(Math.min(vertical, horizontal));
       // Three-quarter view from in front (-y) and above (+z), since z is up.
       camera.position.set(distance * 0.55, distance * -0.72, distance * 0.42);
       controls.target.set(0, 0, 0);
