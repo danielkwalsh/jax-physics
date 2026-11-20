@@ -151,22 +151,31 @@ def optimization_step(carry, _):
     value, grad = jax.value_and_grad(lambda a: inverse_problem_objective(a, sigma, noisy_measurements))(alpha)
     updates, opt_state = optimizer.update(grad, opt_state, alpha)
     new_alpha = optax.apply_updates(alpha, updates)
-    return (new_alpha, opt_state), value # might as well pass through the loss at this step.
+    return (new_alpha, opt_state), new_alpha # might as well pass through the loss at this step.
 
 
 # Now we just need to repeat this optimization step using scan:
 
 def run_optimization(start_alpha, N):
-    final_carry, losses = jax.lax.scan(optimization_step, (start_alpha, opt_state0), length=N)
+    final_carry, alphas = jax.lax.scan(optimization_step, (start_alpha, opt_state0), length=N)
     alpha_final, _ = final_carry
     final_loss = inverse_problem_objective(alpha_final, sigma, noisy_measurements)
-    return alpha_final, final_loss # Return final loss as second return value
+    return alpha_final, alphas, final_loss # Return final loss as second return value
 
 run_optimization_jit = jax.jit(run_optimization, static_argnums=1)
-alpha_final, final_loss = run_optimization_jit(alpha_0, 100)
+alpha_final, alphas, final_loss = run_optimization_jit(alpha_0, 100)
+
+def yes_no_helper(condition):
+     return 'Yes' if condition.all() else 'No'
+
+def alpha_in_bounds(alpha):
+    not_above_max = jnp.less_equal(alpha, 0.8)
+    not_below_min = jnp.greater_equal(alpha, 0.1)
+    return jnp.logical_and(not_above_max, not_below_min)
+
 print(f"alpha_final: {alpha_final}")
 print(f"final_loss: {final_loss}")
-
+print(f"Are all alpha steps within bounds? Answer: {yes_no_helper(alpha_in_bounds(alphas))}")
 # Now it's time to compute the Hessian at this resulting value:
 hessian = jax.jacrev(jax.grad(lambda a: inverse_problem_objective(a, sigma, noisy_measurements)))(alpha_final)
 sigma_alpha = 1/jnp.sqrt(hessian)
