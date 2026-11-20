@@ -1,4 +1,5 @@
 
+from typing import final
 import jax
 import jax.numpy as jnp
 
@@ -107,6 +108,8 @@ def add_noise(val, sigma, draws, key):
 
 next_key, noisy_measurements = add_noise(unnoised_observation, sigma, 20, key)
 
+print(f"noisy_measurements.shape: {noisy_measurements.shape}")
+
 # Part 4: batching
 def f(key, _):
     new_key, out = add_noise(unnoised_observation, sigma, 20, key)
@@ -123,6 +126,54 @@ print(f"standard deviation of first experiment: {jnp.std(experiments, axis=1, dd
 # Answer A: because JAX is based on the idea of functional programming, where all state is made explicit. It's a design choice.
 # Question B: Does generating 20 measurements of the same final temperature provide the same information as observing the temperature at 20 different spatial locations? Explain.
 # Answer B: We can learn more by measuring the same final temperature rather than measuring a bunch of different spatial locations, since we can keep measuring the same high-information point at each experiment. 
+
+
+####### PART 3 #######
+
+# Let me redefine the simulation here to make my life easier:
+def my_simulation(alpha): #I'm capturing everything besides alpha to make my life easier.
+    full_true_simulation = forward_simulation(T0, alpha, h, dt, N)
+    return full_true_simulation[-1, *sensor_index]
+
+def inverse_problem_objective(alpha, sigma, y):
+    return 1/(2*sigma**2) * jnp.sum((y - my_simulation(alpha))**2)
+
+import optax
+
+# Let's set up the optimizer:
+learning_rate = 0.03
+optimizer = optax.adam(learning_rate=learning_rate)
+alpha_0 = jnp.array(0.4)
+opt_state0 = optimizer.init(alpha_0)
+
+def optimization_step(carry, _):
+    alpha, opt_state = carry
+    value, grad = jax.value_and_grad(lambda a: inverse_problem_objective(a, sigma, noisy_measurements))(alpha)
+    updates, opt_state = optimizer.update(grad, opt_state, alpha)
+    new_alpha = optax.apply_updates(alpha, updates)
+    return (new_alpha, opt_state), value # might as well pass through the loss at this step.
+
+
+# Now we just need to repeat this optimization step using scan:
+
+def run_optimization(start_alpha, N):
+    final_carry, losses = jax.lax.scan(optimization_step, (start_alpha, opt_state0), length=N)
+    alpha_final, _ = final_carry
+    final_loss = inverse_problem_objective(alpha_final, sigma, noisy_measurements)
+    return alpha_final, final_loss # Return final loss as second return value
+
+run_optimization_jit = jax.jit(run_optimization, static_argnums=1)
+alpha_final, final_loss = run_optimization_jit(alpha_0, 100)
+print(f"alpha_final: {alpha_final}")
+print(f"final_loss: {final_loss}")
+
+# Now it's time to compute the Hessian at this resulting value:
+hessian = jax.jacrev(jax.grad(lambda a: inverse_problem_objective(a, sigma, noisy_measurements)))(alpha_final)
+sigma_alpha = 1/jnp.sqrt(hessian)
+print(sigma_alpha)
+print(f"Is alpha estimate within 2 standard deviations of actual? Answer: { 'Yes' if jnp.abs(alpha_final - alpha_true) <= 2*sigma_alpha else 'No'}")
+
+
 import plotly.express as px
 
 
