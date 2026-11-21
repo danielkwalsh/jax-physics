@@ -131,3 +131,7 @@ fieldset.modulation:disabled { opacity: 0.4; }
 
 .omega-plot { width: 100%; height: 120px; display: block; }
 .omega-wrap { margin: 0.4rem 0; }
+.omega-controls { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; margin: 0.3rem 0 0.5rem; }
+.omega-choice { display: flex; align-items: center; gap: 0.3rem; font-size: 0.8rem; color: var(--text); cursor: pointer; }
+.omega-choice input:disabled { cursor: default; }
+.omega-choice:has(input:disabled) { color: var(--muted); cursor: default; }

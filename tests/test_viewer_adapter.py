@@ -456,15 +456,15 @@ def test_params_reach_the_student_as_a_plain_float(monkeypatch):
     monkeypatch.setattr(sphere, "_sphere", fake)
     result = sphere.simulate_sphere(duration=1.0, dt=0.01, ball_radius=0.25, turntable_thickness=0.1)
 
-    assert fake.params_calls == [
-        {
-            "ball_radius": 0.25,
-            "ball_mass": 0.024,
-            "turntable_radius": 0.32,
-            "turntable_thickness": 0.1,
-            "turntable_angular_velocity": 9.6,
-        }
-    ], "parameters go by keyword, so inserting one cannot shift the others"
+    expected = {
+        "ball_radius": 0.25,
+        "ball_mass": 0.024,
+        "turntable_radius": 0.32,
+        "turntable_thickness": 0.1,
+        "turntable_angular_velocity": 9.6,
+    }
+    # Two calls: the params the run used, then the same fixed properties again for the constant-spin comparison.
+    assert fake.params_calls == [expected, expected], "parameters go by keyword, so inserting one cannot shift others"
     for value in fake.params_calls[0].values():
         assert type(value) is float, "the factory must choose its own array type"
     assert result["meta"]["ball_radius"] == 0.25, "the renderer draws the size the model ran with"
@@ -629,6 +629,55 @@ def test_the_sampled_drive_is_returned_one_value_per_response_time(monkeypatch):
 
     assert np.array_equal(seen["times"], np.array(result["times"])), "sampled at exactly the response times"
     assert result["turntable_angular_velocities"] == [2.0 * t for t in result["times"]]
+
+
+def test_the_constant_drive_is_sampled_from_params_built_without_the_series(monkeypatch):
+    """The comparison trace comes from the model's own factory and drive function, with no control keywords."""
+    fake = _FakeSphereModule(_sphere_history(99))
+    seen = []
+
+    def history(params, times):
+        seen.append(params)
+        gain = 0.0 if params.control_coefficients is None else 1.0
+        return 9.6 + gain * np.asarray(times)
+
+    fake.omega_history = history
+    monkeypatch.setattr(sphere, "_sphere", fake)
+    result = sphere.simulate_sphere(
+        duration=1.0, dt=0.01, control_coefficients=[0.5], t_control=0.2, control_length=0.7
+    )
+
+    assert [p.control_coefficients for p in seen] == [[0.5], None]
+    assert not {"control_coefficients", "t_control", "control_length"} & fake.params_calls[1].keys()
+    assert result["turntable_angular_velocities_constant"] == [9.6] * len(result["times"])
+    assert result["turntable_angular_velocities"] == [9.6 + t for t in result["times"]]
+
+
+def test_with_modulation_off_the_two_drive_traces_are_equal(monkeypatch):
+    monkeypatch.setattr(sphere, "_sphere", _FakeSphereModule(_sphere_history(99)))
+    result = sphere.simulate_sphere(duration=1.0, dt=0.01)
+    assert result["turntable_angular_velocities"] == result["turntable_angular_velocities_constant"]
+
+
+def test_the_real_constant_trace_is_the_spin_and_the_modulated_trace_is_not():
+    result = sphere.simulate_sphere(
+        duration=1.0, dt=0.005, turntable_angular_velocity=9.0,
+        control_coefficients=[0.8, -0.4], t_control=0.2, control_length=0.6,
+    )
+    assert set(result["turntable_angular_velocities_constant"]) == {9.0}
+    assert result["turntable_angular_velocities"] != result["turntable_angular_velocities_constant"]
+
+
+def test_the_constant_ball_path_is_the_run_without_modulation():
+    """ball_positions_constant must equal what an unmodulated request returns, and differ from the modulated path."""
+    common = {"duration": 1.0, "dt": 0.005, "turntable_angular_velocity": 9.0, "position0": [0.2, 0.0, 0.02]}
+    modulated = sphere.simulate_sphere(
+        **common, control_coefficients=[3.0, -2.0], t_control=0.0, control_length=0.6
+    )
+    plain = sphere.simulate_sphere(**common)
+    assert modulated["ball_positions_constant"] == plain["ball_positions"]
+    assert modulated["ball_positions_constant"] != modulated["ball_positions"]
+    assert plain["ball_positions_constant"] == plain["ball_positions"]
 
 
 @pytest.mark.parametrize(

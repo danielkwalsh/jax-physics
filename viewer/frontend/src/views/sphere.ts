@@ -13,7 +13,10 @@ import ballTextureUrl from "../textures/red_and_yellow_RD.png";
 import type { Stage } from "../scene";
 import { button, detailText, el, rangeField, scalarField, speedField, vectorField } from "../dom";
 import { assertUnitQuaternion, normalizeQuaternion, quatNorm, slerp, toThreeOrder } from "../quaternion";
-import { OmegaPlot } from "../omegaPlot";
+import { Line2 } from "three/examples/jsm/lines/Line2.js";
+import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { OmegaPlot, TRACES, type TraceName } from "../omegaPlot";
 import { lowerBound, PlaybackClock } from "../playback";
 import type { QuatWXYZ, Trajectory, Vec3 } from "../types";
 
@@ -42,8 +45,7 @@ interface Geometry {
  *  "Turntable preset" button restores them after the fields have been edited. */
 const BALL_RADIUS = 0.02;
 
-/** Sine-series modes offered for the turntable spin, and the slider range of each coefficient (rad/s). */
-const MODE_COUNT = 20;
+/** Slider range of each sine-series coefficient (rad/s). The number of modes is the length of the preset's list. */
 const MODE_LIMIT = 3;
 
 const TURNTABLE_PRESET = {
@@ -59,15 +61,24 @@ const TURNTABLE_PRESET = {
   ballMass: 0.024,
   turntableRadius: 0.32,
   turntableThickness: 0.01,
-  turntableSpin: 9.6,
-  // The modulation starts off. The series begins at t = 0 and is longer than the default run, so the run covers
-  // only its first 10 of 15 seconds and the end of the window is unconstrained.
-  controlStart: 0,
+  turntableSpin: 9,
+  // The sine series is on, starting at t_c = 2 s and longer than the run, so the run covers only its first 8 of
+  // 15 seconds and the end of the window is unconstrained. The coefficients are what an optimiser run produced,
+  // kept to the three decimals the sliders display.
+  modulate: true,
+  controlStart: 2,
   controlLength: 15,
-  // Where the optimiser tries to steer the ball: the turntable's centre, resting on the table.
-  targetPosition: [0, 0, BALL_RADIUS],
-  optimiserIterations: 100,
+  modes: [
+    -0.515, 0.108, 0.766, 0.574, 0.48, 0.458, 0.356, 0.279, 0.109, 0.038,
+    -0.031, -0.153, -0.22, -0.325, -0.316, -0.353, -0.47, -0.378, -0.223, -0.427,
+  ],
+  // Where the optimiser tries to steer the ball: back to where it started, resting on the table.
+  targetPosition: [0.2, 0, BALL_RADIUS],
+  optimiserIterations: 1000,
 };
+
+/** Sine-series modes offered for the turntable spin. */
+const MODE_COUNT = TURNTABLE_PRESET.modes.length;
 
 const DEFAULT_GEOMETRY: Geometry = {
   ballRadius: TURNTABLE_PRESET.ballRadius,
@@ -82,6 +93,8 @@ export class SphereView {
 
   private sphere: THREE.Mesh | null = null;
   private turntable: THREE.Group | null = null;
+  // Display-only: where the optimiser is asked to put the ball's centre. Follows the target-position field.
+  private targetMarker: THREE.Group | null = null;
   private trajectory: SphereTrajectory | null = null;
   private clock: PlaybackClock | null = null;
 
@@ -107,7 +120,7 @@ export class SphereView {
   private readonly controlStart = scalarField("start t_c (s)", TURNTABLE_PRESET.controlStart, 1, 0);
   private readonly controlLength = scalarField("series length L (s)", TURNTABLE_PRESET.controlLength, 1, 0.001);
   private readonly modes = Array.from({ length: MODE_COUNT }, (_, i) =>
-    rangeField(`mode ${i + 1}: b${i + 1} (rad/s)`, -MODE_LIMIT, MODE_LIMIT, 0.05, 0, 3),
+    rangeField(`mode ${i + 1}: b${i + 1} (rad/s)`, -MODE_LIMIT, MODE_LIMIT, 0.05, TURNTABLE_PRESET.modes[i], 3),
   );
   private readonly modulation = el("fieldset", { class: "modulation" });
   // The optimiser tunes the mode coefficients to steer the ball to a target; it only fills the sliders.
@@ -122,10 +135,13 @@ export class SphereView {
   private readonly status = el("p", { class: "status" }, ["pose preview — not a simulation"]);
   private readonly timeLabel = el("p", { class: "time" }, ["t = —"]);
   private readonly omegaPlot = new OmegaPlot();
+  private paths: Record<TraceName, Vec3[]> | null = null;
+  private pathLines: Line2[] = [];
   private readonly playButton = button("Start", () => this.togglePlay());
 
   constructor(private readonly stage: Stage) {
     this.playButton.disabled = true;
+    this.modulationToggle.checked = TURNTABLE_PRESET.modulate; // before buildModulation reads it to enable the fieldset
 
     this.panel.append(
       el("h2", {}, ["Rigid sphere"]),
@@ -173,6 +189,9 @@ export class SphereView {
       ]),
     );
 
+    // "input" bubbles up from the three number inputs inside the row.
+    this.targetPosition.row.addEventListener("input", () => this.updateTargetMarker());
+    this.omegaPlot.onVisibilityChange = () => this.drawPaths();
     this.build();
     this.frameToApparatus();
     this.applyPose();
@@ -316,12 +335,16 @@ export class SphereView {
     this.turntableRadius.write(p.turntableRadius);
     this.turntableThickness.write(p.turntableThickness);
     this.turntableSpin.write(p.turntableSpin);
-    this.modulationToggle.checked = false;
-    this.modulation.disabled = true;
+    this.modulationToggle.checked = p.modulate;
+    this.modulation.disabled = !p.modulate;
     this.controlStart.write(p.controlStart);
     this.controlLength.write(p.controlLength);
-    this.zeroModes();
+    this.modes.forEach((mode, i) => {
+      mode.setLimits(-MODE_LIMIT, MODE_LIMIT);
+      mode.write(p.modes[i]);
+    });
     this.targetPosition.write(p.targetPosition);
+    this.updateTargetMarker(); // programmatic writes do not fire "input"
     this.iterations.write(p.optimiserIterations);
     this.applyPose(); // previews the new sizes, re-framing because the apparatus changed
   }
@@ -353,6 +376,38 @@ export class SphereView {
     this.turntable.add(disk);
     this.turntable.position.set(...turntablePosition);
     this.stage.content.add(this.turntable);
+
+    this.buildTargetMarker();
+  }
+
+  /** A green wireframe sphere the size of the ball, with a dot at its centre: where the optimiser wants the ball.
+   *  It is never moved by playback, and the optimiser neither reads nor writes it. */
+  private buildTargetMarker(): void {
+    const { ballRadius } = this.geometry;
+    const colour = 0x4ade80;
+    this.targetMarker = new THREE.Group();
+    this.targetMarker.add(
+      new THREE.Mesh(
+        new THREE.SphereGeometry(ballRadius, 20, 14),
+        new THREE.MeshBasicMaterial({ color: colour, wireframe: true, transparent: true, opacity: 0.55 }),
+      ),
+      new THREE.Mesh(
+        new THREE.SphereGeometry(ballRadius * 0.18, 16, 12),
+        new THREE.MeshBasicMaterial({ color: colour }),
+      ),
+    );
+    this.stage.content.add(this.targetMarker);
+    this.updateTargetMarker();
+  }
+
+  /** Move the marker to the target-position field. A half-typed or non-finite value hides it instead of
+   *  placing it at NaN. */
+  private updateTargetMarker(): void {
+    if (!this.targetMarker) return;
+    const p = this.targetPosition.read();
+    const valid = p.length === 3 && p.every(Number.isFinite);
+    this.targetMarker.visible = valid;
+    if (valid) this.targetMarker.position.set(p[0], p[1], p[2]);
   }
 
   /** Point the camera at the apparatus. Deliberately not called on a run: a
@@ -455,11 +510,14 @@ export class SphereView {
 
       // The spin the model actually applied, sampled by the backend. A missing or mismatched array is an error,
       // never something to patch over.
-      if (!Array.isArray(body.turntable_angular_velocities)) {
-        this.setStatus("backend response is missing turntable_angular_velocities", "error");
+      if (!Array.isArray(body.turntable_angular_velocities) || !Array.isArray(body.turntable_angular_velocities_constant)) {
+        this.setStatus(
+          "backend response is missing turntable_angular_velocities or turntable_angular_velocities_constant",
+          "error",
+        );
         return;
       }
-      this.omegaPlot.set(body.times, body.turntable_angular_velocities);
+      this.omegaPlot.set(body.times, body.turntable_angular_velocities, body.turntable_angular_velocities_constant);
 
       this.setTrajectory({
         times: body.times,
@@ -486,7 +544,13 @@ export class SphereView {
         },
         false,
       );
-      this.drawPath(body.ball_positions);
+      if (!Array.isArray(body.ball_positions_constant) || body.ball_positions_constant.length < 2) {
+        this.setStatus("backend response is missing ball_positions_constant", "error");
+        return;
+      }
+      this.paths = { fourier: body.ball_positions, constant: body.ball_positions_constant };
+      this.build();
+      this.drawPaths();
       this.playButton.disabled = false;
       this.playButton.textContent = "Start";
       this.showAt(body.times[0]);
@@ -570,16 +634,30 @@ export class SphereView {
     this.timeLabel.textContent = `t = ${this.clock.time.toFixed(3)} s / ${this.clock.end.toFixed(2)} s`;
   }
 
-  /** The path the sphere's centre travels, so translation is readable. */
-  private drawPath(positions: Vec3[]): void {
-    this.build();
-    if (positions.length > 1) {
-      this.stage.content.add(
-        new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(positions.map((p) => new THREE.Vector3(...p))),
-          new THREE.LineBasicMaterial({ color: 0x3d5a8a }),
-        ),
-      );
+  /** The paths the sphere's centre travels, one per drive, coloured like the ω(t) plot. Which are shown follows
+   *  the plot's toggle. The ball itself animates the applied (Fourier-enhanced) run. */
+  private drawPaths(): void {
+    for (const line of this.pathLines) {
+      this.stage.content.remove(line);
+      line.geometry.dispose();
+      (line.material as THREE.Material).dispose();
+    }
+    this.pathLines = [];
+    if (!this.paths) return;
+    for (const trace of this.omegaPlot.visible()) {
+      // Line2, not THREE.Line: a plain GL line is always one pixel wide, which vanishes against the pale platter.
+      const geometry = new LineGeometry();
+      geometry.setPositions(this.paths[trace].flat());
+      const material = new LineMaterial({ color: TRACES[trace].colour, linewidth: PATH_WIDTH_PX });
+      const line = new Line2(geometry, material);
+      // LineMaterial needs the drawing-buffer size to turn pixels into clip space; it does not read it itself.
+      const size = new THREE.Vector2();
+      line.onBeforeRender = (renderer) => {
+        renderer.getDrawingBufferSize(size);
+        material.resolution.set(size.x, size.y);
+      };
+      this.pathLines.push(line);
+      this.stage.content.add(line);
     }
   }
 
@@ -592,6 +670,9 @@ export class SphereView {
     this.stage.clearContent();
   }
 }
+
+/** Width of the ball-centre paths, in pixels of the drawing buffer. */
+const PATH_WIDTH_PX = 4;
 
 /** How heavily the platter is marked at the hub and at the rim, on 0..1.
  *

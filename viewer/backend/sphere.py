@@ -264,6 +264,19 @@ def simulate_sphere(
     geometry = {**fixed, **_turntable_position(params)}
     result = _to_contract(history, times, dt, duration, geometry)
     result["turntable_angular_velocities"] = _sample_omega(omega_history, params, result["times"])
+    # The same drive function on params with the series left out: the constant spin alone, for the viewer to
+    # compare against. Built by the model's own factory, never computed here.
+    constant_params = _required(PARAMS_FACTORY, _PARAMS_HELP)(**fixed)
+    result["turntable_angular_velocities_constant"] = _sample_omega(omega_history, constant_params, result["times"])
+    # The ball under that constant spin: a second run of the model, same initial state and times, so the viewer can
+    # draw both centre paths. Skipped work is not an option here: with modulation off the params are identical and
+    # the model is deterministic, but running it again keeps this path free of special cases.
+    try:
+        constant_history = run(initial_state, constant_params, times)
+    except NotImplementedError as error:
+        raise SphereNotImplemented(str(error)) from error
+    constant_result = _to_contract(constant_history, times, dt, duration, geometry)
+    result["ball_positions_constant"] = constant_result["ball_positions"]
     return result
 
 

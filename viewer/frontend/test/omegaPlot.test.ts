@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { drawIndices, plotRange } from "../src/omegaPlot";
+import { drawIndices, plotRange, visibleTraces } from "../src/omegaPlot";
+
+describe("visibleTraces", () => {
+  it("shows only the selected trace by default", () => {
+    expect(visibleTraces("fourier", false)).toEqual(["fourier"]);
+    expect(visibleTraces("constant", false)).toEqual(["constant"]);
+  });
+
+  it("shows both whatever is selected, with the Fourier trace drawn last so it sits on top", () => {
+    expect(visibleTraces("fourier", true)).toEqual(["constant", "fourier"]);
+    expect(visibleTraces("constant", true)).toEqual(["constant", "fourier"]);
+  });
+});
 
 describe("plotRange", () => {
   it("holds every value with headroom", () => {

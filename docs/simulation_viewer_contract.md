@@ -221,8 +221,13 @@ On the wire each becomes its plural: `ball_positions`, `ball_velocities`,
 **Sampled turntable drive.** The response also carries `turntable_angular_velocities`, one value per entry of
 `times`, so the viewer can plot the spin the model applied. `sphere_on_turntable.py` must define
 `turntable_angular_velocity_history(params, times)` returning an array of shape `(len(times),)`; the adapter
-calls it at exactly the response times and refuses a wrong shape or non-finite values. The frontend only draws
-these numbers and never evaluates the drive. (Euler uses the value at the left end of each step, so the plotted
+calls it at exactly the response times and refuses a wrong shape or non-finite values. The response also carries
+`turntable_angular_velocities_constant`: the same function evaluated on params built without the series (the
+adapter calls `TurntableParams` again with only the fixed properties), so the viewer can overlay the constant spin
+on the modulated one. With modulation off the two arrays are equal. The response also carries `ball_positions_constant`: the ball's
+centre path from a second run of the model on those same constant-spin params, so the viewer can draw both paths.
+The ball itself is animated from the applied run. The frontend only draws these numbers and
+never evaluates the drive. (Euler uses the value at the left end of each step, so the plotted
 value at a sample time is the drive at that instant, not an average over the step.)
 
 **Optimiser.** `POST /api/sphere/optimize` takes the simulation inputs plus `target_position`, `num_iterations`

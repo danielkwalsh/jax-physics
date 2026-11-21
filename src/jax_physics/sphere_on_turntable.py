@@ -74,12 +74,12 @@ class TurntableParams:
     # force functions so they can be fitted or optimised over later: a value
     # buried in a function body is invisible to jax.grad as a parameter.
     gravity: jax.Array = 9.81
-    mu_static: jax.Array = 0.05
-    mu_kinetic: jax.Array = 0.3
+    mu_static: jax.Array = 0.2
+    mu_kinetic: jax.Array = 0.005
     # Relative speed below which the static branch is used, and the exponent
     # shaping the ramp within it. Regularisation of an otherwise
     # discontinuous law, not measured properties of the surfaces.
-    speed_thresh: jax.Array = 0.3
+    speed_thresh: jax.Array = 1.0
     nonlinear_power: jax.Array = 1.0
 
     t_control: jax.Array = 0.0
@@ -270,11 +270,11 @@ def control_loss(initial_state, params, times, controlled_position, scorable_tim
     ball_position_trajectory = state_trajectory.ball_position
     ball_velocity_trajectory = state_trajectory.ball_velocity
     velocity_weight = 10.0
-    additional_weights = jnp.ones(scorable_time_mask.shape)
-    additional_weights = additional_weights.at[-1].set(1000)
+    num_samples = scorable_time_mask.shape[0]
+    additional_weights = ((jnp.arange(1, num_samples + 1) / num_samples)**8)[:, None] # linear ramp, 1/N ... 1
     ball_theta_trajectory = theta_position(state_trajectory)
-    #return jnp.sum(scorable_time_mask[:, None] * additional_weights * (((ball_position_trajectory - controlled_position))**2 + velocity_weight*(ball_velocity_trajectory)**2))
-    return jnp.sum(scorable_time_mask * additional_weights * (((ball_theta_trajectory - 0.0))**2))
+    return jnp.sum(scorable_time_mask[:, None] * additional_weights * (((ball_position_trajectory - controlled_position))**2 + velocity_weight*(ball_velocity_trajectory)**2))
+    #return jnp.sum(scorable_time_mask * additional_weights * (((ball_theta_trajectory - 0.0))**2))
 
 def control_loss_with_explicit_fourier_params(initial_state, control_coefficients, params, times, controlled_position, scorable_time_mask):
     params = dataclasses.replace(params, control_coefficients=control_coefficients)
@@ -287,7 +287,7 @@ def optimize_fourier_amplitudes(initial_state, params, times, controlled_positio
     Starts from `params.control_coefficients`. Returns (coefficients, losses), where losses[i] is the loss at the
     coefficients that iteration i started from, so losses[0] is the loss before any update.
     """
-    learning_rate = 0.001 #optax.cosine_decay_schedule(init_value=0.01, decay_steps=num_iterations)
+    learning_rate =  optax.cosine_decay_schedule(init_value=0.002, decay_steps=num_iterations, alpha=0.0002)
     optimizer = optax.adam(learning_rate=learning_rate)
     initial_control_coefficients = jnp.asarray(params.control_coefficients) # the viewer hands over plain lists
     controlled_position = jnp.asarray(controlled_position)
