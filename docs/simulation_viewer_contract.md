@@ -218,6 +218,22 @@ a JSON key; renaming one is still a two-sided change.
 On the wire each becomes its plural: `ball_positions`, `ball_velocities`,
 `ball_orientations`, `ball_angular_velocities`, `turntable_angles`.
 
+**Sampled turntable drive.** The response also carries `turntable_angular_velocities`, one value per entry of
+`times`, so the viewer can plot the spin the model applied. `sphere_on_turntable.py` must define
+`turntable_angular_velocity_history(params, times)` returning an array of shape `(len(times),)`; the adapter
+calls it at exactly the response times and refuses a wrong shape or non-finite values. The frontend only draws
+these numbers and never evaluates the drive. (Euler uses the value at the left end of each step, so the plotted
+value at a sample time is the drive at that instant, not an average over the step.)
+
+**Optimiser.** `POST /api/sphere/optimize` takes the simulation inputs plus `target_position`, `num_iterations`
+(1 to 2000) and the starting `control_coefficients`, `control_length` and `t_control`. It calls
+`optimize_fourier_amplitudes(initial_state, params, times, target_position, num_iterations)` in
+`sphere_on_turntable.py`, all plain values, with the search starting from `params.control_coefficients`. The model
+returns `(coefficients, losses)`: coefficients of the same length as it was given and one loss per iteration
+(`losses[0]` is the loss before any update). The adapter checks shapes and finiteness and returns them unchanged.
+The viewer writes the coefficients into its sliders (widening their range if needed, never clamping) and does not
+simulate until asked.
+
 #### Who builds the state
 
 The student does. `sphere_on_turntable.py` must also define:
@@ -258,11 +274,17 @@ Quantities that do not evolve travel separately, so the integrator's carry
 holds only what changes:
 
 ```python
-TurntableParams.from_components(ball_radius, ball_mass, turntable_radius,
-                                turntable_thickness, turntable_angular_velocity)
+TurntableParams(ball_radius=..., ball_mass=..., turntable_radius=...,
+                turntable_thickness=..., turntable_angular_velocity=...)
 ```
 
-All five arrive as plain floats, **passed by keyword**. Parameter names are
+The class itself is the factory: all five arrive as plain floats, **passed by keyword**, and any other
+field (friction constants, the drive) keeps its default, so adding a field needs no change here.
+
+**Optional turntable modulation.** `control_coefficients` (plain floats, 1 to 64), `t_control` and `control_length`
+are passed by keyword *only when the viewer's modulation switch is on*. When it is off they are omitted, not sent as
+zeros, so the model runs its own defaults. The adapter validates them (finite, `0 <= t_control < duration`,
+`control_length > 0`) and raises rather than repairing; the series itself is evaluated only by your JAX code. Parameter names are
 therefore part of the contract and their order is not — which is the point,
 since inserting a parameter into a positional call silently shifts every
 argument after it.

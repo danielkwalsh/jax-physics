@@ -116,3 +116,18 @@ h3 { font-size: 0.8rem; margin: 1.25rem 0 0.4rem; text-transform: uppercase; let
 .speed-readout { flex: 0 0 2.6rem !important; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 .speed-readout.real-time { color: var(--accent, #7fd18b); }
 .speed-reset { padding: 0.15rem 0.5rem; font-size: 0.75rem; }
+
+/* Sliders with a readout: label and value on one line, slider below. */
+.range-field { flex-wrap: wrap; margin: 0.3rem 0; }
+.range-field > span:first-child { flex: 1 1 auto; }
+.range-readout { flex: 0 0 3rem !important; text-align: right; color: var(--text) !important; font-variant-numeric: tabular-nums; }
+.range-field input[type="range"] { flex: 1 0 100%; margin: 0; }
+
+/* The turntable modulation block: greyed out, and inert, while switched off. */
+fieldset.modulation { border: 1px solid var(--line); border-radius: 6px; margin: 0.6rem 0; padding: 0.2rem 0.6rem 0.4rem; min-width: 0; }
+fieldset.modulation:disabled { opacity: 0.4; }
+.field.toggle { cursor: pointer; }
+.field.toggle > span { flex: 1 1 auto; color: var(--text); }
+
+.omega-plot { width: 100%; height: 120px; display: block; }
+.omega-wrap { margin: 0.4rem 0; }

@@ -74,7 +74,7 @@ class SphereRequest(BaseModel):
     angular_velocity0: list[float] = Field(default=[100.0, 0.0, 0.0], min_length=3, max_length=3)
     # Turntable rotation about +z, radians. State, so it evolves.
     turntable_angle0: float = Field(default=0.0)
-    duration: float = Field(default=60.0, gt=0)
+    duration: float = Field(default=10.0, gt=0)
     dt: float = Field(default=0.001, gt=0)
     # Fixed properties of the model rather than part of the state, so these go
     # to TurntableParams. They also set the drawn sizes, echoed back in meta.
@@ -84,6 +84,21 @@ class SphereRequest(BaseModel):
     turntable_thickness: float = Field(default=0.01, gt=0)
     # Signed: the turntable may spin either way, and 0 means stationary.
     turntable_angular_velocity: float = Field(default=9.6)
+    # Optional sine-series modulation of the turntable's spin. Omit control_coefficients (None) for the plain
+    # constant-spin model; sending zeros is a different request that merely produces the same numbers.
+    control_coefficients: list[float] | None = Field(default=None, max_length=64)
+    t_control: float = Field(default=0.0, ge=0)
+    control_length: float | None = Field(default=None, gt=0)
+
+
+class OptimizeRequest(SphereRequest):
+    """A simulation request plus what the optimiser needs. The coefficients are the starting point, so they and
+    the series length are required here, unlike for a plain simulation."""
+
+    control_coefficients: list[float] = Field(min_length=1, max_length=64)
+    control_length: float = Field(gt=0)
+    target_position: list[float] = Field(min_length=3, max_length=3)
+    num_iterations: int = Field(default=100, ge=1, le=sphere.MAX_ITERATIONS)
 
 
 @app.post("/api/sphere")
@@ -94,6 +109,19 @@ def sphere_trajectory(request: SphereRequest) -> dict:
     """
     try:
         return sphere.simulate_sphere(**request.model_dump())
+    except sphere.SphereNotImplemented as error:
+        raise HTTPException(status_code=501, detail=str(error)) from error
+    except ContractError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception as error:
+        raise _physics_error(error) from error
+
+
+@app.post("/api/sphere/optimize")
+def sphere_optimize(request: OptimizeRequest) -> dict:
+    """Find sine coefficients that steer the ball toward a target; the viewer then simulates with them."""
+    try:
+        return sphere.optimize_sphere(**request.model_dump())
     except sphere.SphereNotImplemented as error:
         raise HTTPException(status_code=501, detail=str(error)) from error
     except ContractError as error:

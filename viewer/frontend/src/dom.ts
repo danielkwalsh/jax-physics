@@ -85,3 +85,68 @@ export function speedField(onChange: (speed: number) => void): { row: HTMLElemen
   const row = el("div", { class: "field speed-field" }, [el("span", {}, ["playback speed"]), readout, reset, track]);
   return { row, read };
 }
+
+/** A labelled slider with a live numeric readout; the slider sits on its own row so it stays usable in a narrow
+ *  panel.
+ *
+ *  A range input snaps to its step, so a value written from code (say 1.3071 from the optimiser) would silently
+ *  become 1.30. `write` therefore remembers the exact value and `read` returns it until the user moves the slider.
+ *  `setLimits` re-ranges the slider without disturbing that value. */
+export function rangeField(
+  label: string,
+  min: number,
+  max: number,
+  step: number,
+  value: number,
+  decimals = 2,
+): {
+  row: HTMLElement;
+  read: () => number;
+  write: (value: number) => void;
+  setLimits: (min: number, max: number) => void;
+} {
+  const slider = el("input", { type: "range", min: String(min), max: String(max), step: String(step), value: String(value) });
+  const readout = el("span", { class: "range-readout" });
+  let exact: number | null = null;
+  const read = () => exact ?? Number(slider.value);
+  const sync = () => {
+    readout.textContent = read().toFixed(decimals);
+  };
+  slider.addEventListener("input", () => {
+    exact = null;
+    sync();
+  });
+  sync();
+  const row = el("div", { class: "field range-field" }, [el("span", {}, [label]), readout, slider]);
+  return {
+    row,
+    read,
+    write: (next) => {
+      exact = next;
+      slider.value = String(next);
+      sync();
+    },
+    setLimits: (lo, hi) => {
+      const keep = read();
+      slider.min = String(lo);
+      slider.max = String(hi);
+      exact = keep;
+      slider.value = String(keep);
+      sync();
+    },
+  };
+}
+
+/** Turn a FastAPI error `detail` into text. Validation failures arrive as a list of objects, which would otherwise
+ *  print as "[object Object]". */
+export function detailText(detail: unknown, fallback: string): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail.map((item) => {
+      const where = Array.isArray(item?.loc) ? item.loc.slice(1).join(".") : "";
+      return where ? `${where}: ${item?.msg ?? "invalid"}` : String(item?.msg ?? "invalid");
+    });
+    return parts.join("; ");
+  }
+  return fallback;
+}

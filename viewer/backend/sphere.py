@@ -35,7 +35,19 @@ STATE_FACTORY = "TurntableState.from_components"
 #: Fixed properties of the model, as opposed to what evolves. Built once and
 #: passed alongside the state rather than carried through the scan, so the
 #: integrator's carry stays exactly the quantities that change.
-PARAMS_FACTORY = "TurntableParams.from_components"
+PARAMS_FACTORY = "TurntableParams"
+
+#: The drive sampled at the response times, so the viewer can plot the spin that was actually applied. Called as
+#: `(params, times) -> (N,)`; the model owns vectorising it, which keeps JAX out of this adapter.
+OMEGA_HISTORY = "turntable_angular_velocity_history"
+
+#: Tunes the drive's sine coefficients to steer the ball to a target. Called as
+#: `(initial_state, params, times, target_position, num_iterations) -> (coefficients, losses)`, with the starting
+#: coefficients taken from `params`. The loop, the loss and the optimiser all belong to the model.
+OPTIMIZER = "optimize_fourier_amplitudes"
+
+#: Each iteration is a full simulation plus its gradient, so an unbounded request would tie the server up.
+MAX_ITERATIONS = 2000
 
 #: Where the turntable's centre sits. Read off the params object rather than
 #: recomputed here: it is a @property derived from the thickness, and the
@@ -97,6 +109,19 @@ _PARAMS_HELP = (
 )
 
 
+_OMEGA_HELP = (
+    f"{SPHERE_PATH.name} must define {OMEGA_HISTORY}(params, times), returning the turntable's angular velocity at "
+    f"each time as an array of shape (len(times),). Vectorising your drive function with jax.vmap is the natural form."
+)
+
+
+_OPTIMIZER_HELP = (
+    f"{SPHERE_PATH.name} must define {OPTIMIZER}(initial_state, params, times, target_position, num_iterations), "
+    f"returning (coefficients, losses): coefficients with the same length as params.control_coefficients, and one "
+    f"loss per iteration. It starts from the coefficients already in params."
+)
+
+
 class SphereNotImplemented(RuntimeError):
     """The student has not written the rigid-sphere dynamics yet."""
 
@@ -149,26 +174,11 @@ def _required(name: str, help_text: str):
         raise ContractError(f"{error}\n\n{help_text}") from error
 
 
-def simulate_sphere(
-    position0: list[float] | None = None,
-    velocity0: list[float] | None = None,
-    orientation0: list[float] | None = None,
-    angular_velocity0: list[float] | None = None,
-    turntable_angle0: float = 0.0,
-    duration: float = 60.0,
-    dt: float = 0.001,
-    ball_radius: float = 0.02,
-    ball_mass: float = 0.024,
-    turntable_radius: float = 0.32,
-    turntable_thickness: float = 0.01,
-    turntable_angular_velocity: float = 9.6,
-) -> dict:
-    """Run the student's sphere model and return contract-shaped plain data.
-
-    Raises:
-        SphereNotImplemented: while `run_sphere_simulation` is still a stub.
-        ContractError: if inputs or the returned trajectory break the contract.
-    """
+def _build_problem(
+    position0, velocity0, orientation0, angular_velocity0, turntable_angle0, duration, dt, ball_radius, ball_mass,
+    turntable_radius, turntable_thickness, turntable_angular_velocity, control_coefficients, t_control, control_length,
+):
+    """Validate every input and build the model's initial state and params. Shared by simulating and optimising."""
     x0 = validate_vector("position0", position0 if position0 is not None else [0, 0, 0], 3, np.float64)
     v0 = validate_vector("velocity0", velocity0 if velocity0 is not None else [0, 0, 0], 3, np.float64)
     q0 = validate_vector("orientation0", orientation0 if orientation0 is not None else [1, 0, 0, 0], 4, np.float64)
@@ -194,28 +204,162 @@ def simulate_sphere(
     angle0 = validate_finite_scalar("turntable_angle0", turntable_angle0)
 
     times = build_times(duration, dt)
+    control = _validate_control(control_coefficients, t_control, control_length, duration)
 
     if not _sphere.exists:
         raise SphereNotImplemented(f"no sphere module at {SPHERE_PATH}")
 
     make_state = _required(STATE_FACTORY, _FACTORY_HELP)
     make_params = _required(PARAMS_FACTORY, _PARAMS_HELP)
-    run = _required(ENTRY_POINT, f"{SPHERE_PATH.name} must define {ENTRY_POINT}(initial_state, params, times).")
 
     # Plain floats and lists, not arrays: the student's factories own every JAX
     # decision, including dtype. Passing numpy arrays would quietly pick one.
     initial_state = make_state(x0.tolist(), v0.tolist(), q0.tolist(), omega0.tolist(), angle0)
     # By keyword: parameters get inserted over time, and a positional call
     # would silently shift every argument after the new one.
-    params = make_params(**positive, turntable_angular_velocity=spin)
+    params = make_params(**positive, turntable_angular_velocity=spin, **control)
+    return initial_state, params, times, {**positive, "turntable_angular_velocity": spin}
+
+
+def simulate_sphere(
+    position0: list[float] | None = None,
+    velocity0: list[float] | None = None,
+    orientation0: list[float] | None = None,
+    angular_velocity0: list[float] | None = None,
+    turntable_angle0: float = 0.0,
+    duration: float = 10.0,
+    dt: float = 0.001,
+    ball_radius: float = 0.02,
+    ball_mass: float = 0.024,
+    turntable_radius: float = 0.32,
+    turntable_thickness: float = 0.01,
+    turntable_angular_velocity: float = 9.6,
+    control_coefficients: list[float] | None = None,
+    t_control: float = 0.0,
+    control_length: float | None = None,
+) -> dict:
+    """Run the student's sphere model and return contract-shaped plain data.
+
+    Raises:
+        SphereNotImplemented: while `run_sphere_simulation` is still a stub.
+        ContractError: if inputs or the returned trajectory break the contract.
+
+    The turntable drive is a constant plus an optional sine series that switches on at `t_control`. Leaving
+    `control_coefficients` as None leaves it out of the params call altogether, so the model runs exactly as it did
+    before the series existed; the adapter never substitutes zeros on the model's behalf.
+    """
+    initial_state, params, times, fixed = _build_problem(
+        position0, velocity0, orientation0, angular_velocity0, turntable_angle0, duration, dt, ball_radius,
+        ball_mass, turntable_radius, turntable_thickness, turntable_angular_velocity, control_coefficients,
+        t_control, control_length,
+    )
+    omega_history = _required(OMEGA_HISTORY, _OMEGA_HELP)
+    run = _required(ENTRY_POINT, f"{SPHERE_PATH.name} must define {ENTRY_POINT}(initial_state, params, times).")
 
     try:
         history = run(initial_state, params, times)
     except NotImplementedError as error:
         raise SphereNotImplemented(str(error)) from error
 
-    geometry = {**positive, "turntable_angular_velocity": spin, **_turntable_position(params)}
-    return _to_contract(history, times, dt, duration, geometry)
+    geometry = {**fixed, **_turntable_position(params)}
+    result = _to_contract(history, times, dt, duration, geometry)
+    result["turntable_angular_velocities"] = _sample_omega(omega_history, params, result["times"])
+    return result
+
+
+def optimize_sphere(
+    target_position: list[float],
+    control_coefficients: list[float],
+    control_length: float,
+    t_control: float = 0.0,
+    num_iterations: int = 100,
+    position0: list[float] | None = None,
+    velocity0: list[float] | None = None,
+    orientation0: list[float] | None = None,
+    angular_velocity0: list[float] | None = None,
+    turntable_angle0: float = 0.0,
+    duration: float = 10.0,
+    dt: float = 0.001,
+    ball_radius: float = 0.02,
+    ball_mass: float = 0.024,
+    turntable_radius: float = 0.32,
+    turntable_thickness: float = 0.01,
+    turntable_angular_velocity: float = 9.6,
+) -> dict:
+    """Run the model's optimiser and return the coefficients it found, with the loss history.
+
+    Takes the same inputs as `simulate_sphere`, which it validates the same way, plus a target and an iteration
+    count. `control_coefficients` is the starting point. Nothing is simulated for display and nothing is clamped:
+    the caller decides what to do with the result.
+    """
+    target = validate_vector("target_position", target_position, 3, np.float64)
+    valid_count = isinstance(num_iterations, int) and not isinstance(num_iterations, bool)
+    if not valid_count or not 1 <= num_iterations <= MAX_ITERATIONS:
+        raise ContractError(f"num_iterations must be an integer from 1 to {MAX_ITERATIONS}, got {num_iterations!r}")
+
+    initial_state, params, times, _ = _build_problem(
+        position0, velocity0, orientation0, angular_velocity0, turntable_angle0, duration, dt, ball_radius,
+        ball_mass, turntable_radius, turntable_thickness, turntable_angular_velocity, control_coefficients,
+        t_control, control_length,
+    )
+    optimize = _required(OPTIMIZER, _OPTIMIZER_HELP)
+    try:
+        found, losses = optimize(initial_state, params, times, target.tolist(), num_iterations)
+    except NotImplementedError as error:
+        raise SphereNotImplemented(str(error)) from error
+
+    found = np.asarray(found, dtype=np.float64)
+    if found.shape != (len(control_coefficients),):
+        raise ContractError(
+            f"{OPTIMIZER} returned coefficients of shape {found.shape}, expected ({len(control_coefficients)},)"
+        )
+    check_finite(f"{OPTIMIZER} coefficients", found)
+    losses = np.asarray(losses, dtype=np.float64)
+    if losses.shape != (num_iterations,):
+        raise ContractError(f"{OPTIMIZER} returned losses of shape {losses.shape}, expected ({num_iterations},)")
+    check_finite(f"{OPTIMIZER} losses", losses)
+
+    return {
+        "control_coefficients": found.tolist(),
+        "losses": losses.tolist(),
+        "num_iterations": num_iterations,
+        "target_position": target.tolist(),
+    }
+
+
+def _sample_omega(omega_history, params, sample_times: list[float]) -> list[float]:
+    """Evaluate the drive at the response times and check the answer, never reshape it."""
+    omegas = np.asarray(omega_history(params, np.asarray(sample_times, dtype=np.float64)), dtype=np.float64)
+    if omegas.shape != (len(sample_times),):
+        raise ContractError(f"{OMEGA_HISTORY} returned shape {omegas.shape}, expected ({len(sample_times)},)")
+    check_finite(OMEGA_HISTORY, omegas)
+    return omegas.tolist()
+
+
+#: Enough for any drive worth studying; a runaway request fails loudly instead of building a huge array.
+MAX_CONTROL_MODES = 64
+
+
+def _validate_control(
+    coefficients: list[float] | None, t_control: float, length: float | None, duration: float
+) -> dict:
+    """Check the sine-series drive and return the extra params keywords, or {} when it is switched off."""
+    if coefficients is None:
+        return {}
+    if not 1 <= len(coefficients) <= MAX_CONTROL_MODES:
+        raise ContractError(f"control_coefficients needs 1 to {MAX_CONTROL_MODES} entries, got {len(coefficients)}")
+    modes = validate_vector("control_coefficients", coefficients, len(coefficients), np.float64)
+    start = validate_finite_scalar("t_control", t_control)
+    if not 0 <= start < duration:
+        raise ContractError(f"t_control must lie in [0, duration) = [0, {duration}), got {start}")
+    if length is None:
+        raise ContractError("control_length is required when control_coefficients is given")
+    # Plain floats and a list, like everything else the model receives.
+    return {
+        "t_control": start,
+        "control_length": validate_positive_scalar("control_length", length),
+        "control_coefficients": modes.tolist(),
+    }
 
 
 def _turntable_position(params) -> dict:

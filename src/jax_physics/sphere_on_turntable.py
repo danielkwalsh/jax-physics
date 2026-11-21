@@ -30,9 +30,11 @@ by the viewer, so both routes agree on float64.
 
 import dataclasses
 from dataclasses import dataclass
-
+import functools
 import jax
 import jax.numpy as jnp
+from jax_physics.studies.heat_diffusion_oed import learning_rate
+import optax
 
 from jax_physics.quaternions import normalize, quat_dot_from_omega
 
@@ -58,6 +60,7 @@ class TurntableState:
         return dataclasses.replace(self, ball_orientation=normalize(self.ball_orientation))
 
 
+@jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class TurntableParams:
     ball_radius: jax.Array
@@ -79,6 +82,11 @@ class TurntableParams:
     speed_thresh: jax.Array = 0.3
     nonlinear_power: jax.Array = 1.0
 
+    t_control: jax.Array = 0.0
+    control_length: jax.Array = 1.0
+    # An array default must come from a factory: dataclasses reject unhashable defaults.
+    control_coefficients: jax.Array = dataclasses.field(default_factory=lambda: jnp.array([0.0]))
+
     @property
     def turntable_position(self) -> jax.Array:
         return jnp.array([0.0, 0.0, -self.turntable_thickness/2])
@@ -87,21 +95,32 @@ class TurntableParams:
     def ball_inertia_tensor(self) -> jax.Array:
         return 2.0 / 5 * self.ball_mass * self.ball_radius **2 * jnp.eye(3)
 
-    @classmethod
-    def from_components(cls, ball_radius, ball_mass, turntable_radius, turntable_thickness,
-                        turntable_angular_velocity, **friction):
-        """Build from plain numbers. Friction constants keep their defaults
-        unless named, so the viewer can stay unaware of them."""
-        return cls(ball_radius, ball_mass, turntable_radius, turntable_thickness,
-                   turntable_angular_velocity, **friction)
-
 
 # ---------------------------------------------------------------------------
 # Turntable drive
 # ---------------------------------------------------------------------------
 
+def fourier_helper(x, coefficients, domain_length):
+    """This returns the half-range sine Fourier series on [0, domain_length]
+    """
+    coefficients = jnp.asarray(coefficients)  # the viewer hands over a plain list
+    num_coeffs = coefficients.shape[0]
+    sine_basis_template = lambda n: jnp.sin(n*jnp.pi*x / domain_length)
+    n_vals = jnp.arange(1, num_coeffs + 1)
+    sine_basis = sine_basis_template(n_vals)
+    return jnp.dot(coefficients, sine_basis)
+
 def turntable_angular_velocity(time, params):
-    return params.turntable_angular_velocity # params.turntable_angular_velocity - 0.19 * jnp.exp(-time/16) * jnp.sin(2*jnp.pi/16.25*time)
+    return params.turntable_angular_velocity + jax.lax.cond(time <= params.t_control, lambda: 0.0, lambda: fourier_helper(time - params.t_control, params.control_coefficients, params.control_length)) # params.turntable_angular_velocity - 0.19 * jnp.exp(-time/16) * jnp.sin(2*jnp.pi/16.25*time)
+
+
+def turntable_angular_velocity_history(params, times):
+    """The drive evaluated at every time in `times`, as one vmapped call: shape (N,).
+
+    The viewer plots this so you can see the spin the simulation actually used. It calls the same
+    `turntable_angular_velocity` the integrator does, so the plot cannot drift from the dynamics.
+    """
+    return jax.vmap(lambda t: turntable_angular_velocity(t, params))(jnp.asarray(times))
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +198,7 @@ def sphere_step(state, time, next_time, params, inputs):
     # next_state = lock_ball_trajectory(sample_ball_trajectory, next_state, params, time) # If we want to enforce a specific ball path.
     return next_state.normalized()
 
+@jax.jit
 def run_sphere_simulation(initial_state, params, times):
     """Integrate the sphere from initial_state over times.
 
@@ -235,3 +255,51 @@ def compute_ball_angular_velocity(state, time, params): # Used for non-slip scen
     r = params.ball_radius
     v_vec = get_turntable_velocity_under_ball(state, time, params) - state.ball_velocity # Relative velocity
     return jnp.cross(r_vec, v_vec) / r**2
+
+
+# ---------------------------------------------------------------------------
+# Optimal Control
+# ---------------------------------------------------------------------------
+
+def theta_position(state):
+    x, y = state.ball_position[..., 0], state.ball_position[..., 1]
+    return jnp.arctan2(x, -y) - jnp.pi/2
+
+def control_loss(initial_state, params, times, controlled_position, scorable_time_mask):
+    state_trajectory = run_sphere_simulation(initial_state, params, times)
+    ball_position_trajectory = state_trajectory.ball_position
+    ball_velocity_trajectory = state_trajectory.ball_velocity
+    velocity_weight = 10.0
+    additional_weights = jnp.ones(scorable_time_mask.shape)
+    additional_weights = additional_weights.at[-1].set(1000)
+    ball_theta_trajectory = theta_position(state_trajectory)
+    #return jnp.sum(scorable_time_mask[:, None] * additional_weights * (((ball_position_trajectory - controlled_position))**2 + velocity_weight*(ball_velocity_trajectory)**2))
+    return jnp.sum(scorable_time_mask * additional_weights * (((ball_theta_trajectory - 0.0))**2))
+
+def control_loss_with_explicit_fourier_params(initial_state, control_coefficients, params, times, controlled_position, scorable_time_mask):
+    params = dataclasses.replace(params, control_coefficients=control_coefficients)
+    return control_loss(initial_state, params, times, controlled_position, scorable_time_mask)
+
+@functools.partial(jax.jit, static_argnames="num_iterations")
+def optimize_fourier_amplitudes(initial_state, params, times, controlled_position, num_iterations=100):
+    """Uses same params, but tweaks fourier coefficients to try to move ball to controlled_position. Optimizes using Optax.
+
+    Starts from `params.control_coefficients`. Returns (coefficients, losses), where losses[i] is the loss at the
+    coefficients that iteration i started from, so losses[0] is the loss before any update.
+    """
+    learning_rate = 0.001 #optax.cosine_decay_schedule(init_value=0.01, decay_steps=num_iterations)
+    optimizer = optax.adam(learning_rate=learning_rate)
+    initial_control_coefficients = jnp.asarray(params.control_coefficients) # the viewer hands over plain lists
+    controlled_position = jnp.asarray(controlled_position)
+    init_opt_state = optimizer.init(initial_control_coefficients)
+    # run_sphere_simulation returns one state per step, i.e. for times[1:], so the mask must match that length.
+    scorable_time_mask = jnp.greater_equal(times[1:], params.t_control)
+    def optimization_step(carry, _):
+        control_coefficients, opt_state =  carry
+        value, grad = jax.value_and_grad(lambda cc: control_loss_with_explicit_fourier_params(initial_state, cc, params, times, controlled_position, scorable_time_mask))(control_coefficients)
+        updates, new_opt_state = optimizer.update(grad, opt_state, control_coefficients)
+        new_control_coefficients = optax.apply_updates(control_coefficients, updates)
+        return (new_control_coefficients, new_opt_state), value
+    final_carry, losses = jax.lax.scan(optimization_step, (initial_control_coefficients, init_opt_state), length=num_iterations)
+    result_control_coefficients = final_carry[0]
+    return result_control_coefficients, losses
