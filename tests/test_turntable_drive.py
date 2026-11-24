@@ -188,12 +188,9 @@ def test_control_loss_gradient_matches_finite_differences_and_the_mask_selects_s
     np.testing.assert_allclose(analytic, numeric, rtol=1e-4, atol=1e-10)
     assert np.abs(analytic).max() > 0
 
-    # Masking out every sample removes the tracking term, leaving only the contact-velocity mismatch at t_control_end.
-    nothing = jnp.zeros_like(mask)
-    states = tt.run_sphere_simulation(state0, dataclasses.replace(base, control_coefficients=coefficients), times)
-    penalty = float(tt.contact_velocity_mismatch(states, times, base))
-    assert float(loss(coefficients, nothing)) == pytest.approx(penalty, rel=1e-12)
-    assert float(loss(coefficients, mask)) > penalty
+    # Masking out every sample removes the whole loss.
+    assert float(loss(coefficients, jnp.zeros_like(mask))) == 0.0
+    assert float(loss(coefficients, mask)) > 0.0
 
 
 def test_the_gradient_is_finite_when_the_contact_point_starts_exactly_at_rest():
@@ -264,35 +261,3 @@ def test_the_loss_scores_times_after_control_ends_and_depends_on_the_final_spin_
     assert float(loss(jnp.asarray(FINAL))) != float(loss(jnp.asarray(FINAL + 1.0)))
     assert abs(float(jax.grad(loss)(jnp.asarray(FINAL)))) > 0.0
 
-
-
-def test_contact_velocity_mismatch_matches_an_independent_calculation_and_is_differentiable():
-    """With nothing scored by the tracking term, the loss is exactly the contact-point mismatch at t_control_end:
-    |Ω(t) ẑ × r - (v + ω × (-R ẑ))|², from the state at the sample nearest t_control_end."""
-    times = jnp.arange(0.0, RUN, 0.005)
-    state0 = initial_state()
-    params = make_params(mu_static=0.3, mu_kinetic=0.3)
-    nothing = jnp.zeros(times[1:].shape, dtype=bool)
-    target = jnp.array([0.0, 0.0, 0.02])
-
-    loss = float(tt.control_loss(state0, params, times, target, nothing))
-
-    rows = tt.run_sphere_simulation(state0, params, times)
-    row_times = np.asarray(times[1:])
-    j = int(np.argmin(np.abs(row_times - END)))
-    position = np.asarray(rows.ball_position[j])
-    velocity = np.asarray(rows.ball_velocity[j])
-    spin = np.asarray(rows.ball_angular_velocity[j])
-    omega = float(reference_omega(np.array([row_times[j]]))[0])
-    table = np.cross([0.0, 0.0, omega], position)
-    ball = velocity + np.cross(spin, [0.0, 0.0, -RADIUS])
-    expected = float(np.sum((table - ball) ** 2))
-    assert expected > 0.0, "the test must exercise a non-zero mismatch"
-    np.testing.assert_allclose(loss, expected, rtol=1e-9)
-
-    def penalty(coefficients):
-        p = dataclasses.replace(params, control_coefficients=coefficients)
-        return tt.control_loss(state0, p, times, target, nothing)
-
-    gradient = np.asarray(jax.grad(penalty)(jnp.asarray(COEFFS)))
-    assert np.all(np.isfinite(gradient)) and np.abs(gradient).max() > 0.0

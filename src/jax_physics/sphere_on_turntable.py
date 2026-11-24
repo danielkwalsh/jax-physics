@@ -79,7 +79,7 @@ class TurntableParams:
     # Relative speed below which the static branch is used, and the exponent
     # shaping the ramp within it. Regularisation of an otherwise
     # discontinuous law, not measured properties of the surfaces.
-    speed_thresh: jax.Array = 0.2
+    speed_thresh: jax.Array = 0.1
     nonlinear_power: jax.Array = 1.0
 
     # The control drive, active from t_control to t_control_end; after that the spin stays at control_final_omega.
@@ -207,6 +207,11 @@ def get_friction_torque_on_ball(state, time, params):
     force = get_friction_force_on_ball(state, time, params)
     return compute_torque_from_radius_and_force(rvec, force)
 
+def get_air_viscosity_torque_on_ball(state, time, params):
+    drag_coeff = 0*0.0000001
+    ball_omega = state.ball_angular_velocity
+    drag_torque = - drag_coeff * ball_omega
+    return drag_torque
 
 # ---------------------------------------------------------------------------
 # Dynamics and integration
@@ -217,7 +222,8 @@ def state_derivative(state, time, params, inputs):
     ball_angular_velocity = state.ball_angular_velocity # compute_ball_angular_velocity(state, params)
     ball_acceleration = get_friction_force_on_ball(state, time, params) / params.ball_mass
     ball_quaternion_dot = quat_dot_from_omega(state.ball_orientation, ball_angular_velocity)
-    ball_angular_acceleration = jnp.linalg.solve(params.ball_inertia_tensor, get_friction_torque_on_ball(state, time, params))
+    total_torque_on_ball = get_friction_torque_on_ball(state, time, params) + get_air_viscosity_torque_on_ball(state, time, params)
+    ball_angular_acceleration = jnp.linalg.solve(params.ball_inertia_tensor, total_torque_on_ball)
     turntable_angular_velocityvar = turntable_angular_velocity(time, params) #params.turntable_angular_velocity
 
     return TurntableState(ball_position=ball_velocity, ball_velocity=ball_acceleration, ball_orientation=ball_quaternion_dot, ball_angular_velocity=ball_angular_acceleration, turntable_angle=turntable_angular_velocityvar)
@@ -316,7 +322,6 @@ def control_loss(initial_state, params, times, controlled_position, scorable_tim
     ball_position_trajectory = state_trajectory.ball_position
     ball_velocity_trajectory = state_trajectory.ball_velocity
     velocity_weight = 0.0
-    contact_match_weight = 1.0 # weight of the contact-point velocity mismatch at t_control_end
     num_samples = scorable_time_mask.shape[0]
     additional_weights = ((jnp.arange(1, num_samples + 1) / num_samples)**1.0)[:, None] # linear ramp, 1/N ... 1
     ball_theta_trajectory = theta_position(state_trajectory)
@@ -327,7 +332,7 @@ def control_loss(initial_state, params, times, controlled_position, scorable_tim
     fraction = jnp.clip(times[1:] / params.t_control_end, 0.0, 1.0)[:, None]
     target_path = initial_state.ball_position + fraction * (controlled_position - initial_state.ball_position)
     tracking_loss = jnp.sum(scorable_time_mask[:, None] * additional_weights * (((ball_position_trajectory - target_path))**2 + velocity_weight*(ball_velocity_trajectory)**2))
-    return tracking_loss + contact_match_weight * contact_velocity_mismatch(state_trajectory, times, params)
+    return tracking_loss
     #return jnp.sum(scorable_time_mask * additional_weights * (((ball_theta_trajectory - 0.0))**2))
 
 def control_loss_with_explicit_fourier_params(initial_state, control_coefficients, params, times, controlled_position, scorable_time_mask):
@@ -355,7 +360,7 @@ def optimize_fourier_amplitudes(initial_state, params, times, controlled_positio
     Adam moves every parameter by roughly the learning rate per step, so the two spins and the coefficients share one
     step size here even though their effects on the ball differ a lot.
     """
-    learning_rate = 0.0000000008 # optax.cosine_decay_schedule(init_value=0.0005, decay_steps=num_iterations, alpha=0.0002)
+    learning_rate = 0.001 # optax.cosine_decay_schedule(init_value=0.0005, decay_steps=num_iterations, alpha=0.0002)
     optimizer = optax.adam(learning_rate=learning_rate)
     # the viewer hands over plain lists and floats; a pytree of arrays is what Adam updates
     initial_parameters = (

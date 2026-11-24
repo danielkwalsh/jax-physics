@@ -28,6 +28,8 @@ export interface SphereTrajectory {
   orientations: QuatWXYZ[]; // [w, x, y, z]
   /** Turntable rotation about +z, radians, one per sample. */
   turntableAngles: number[];
+  /** Ball angular velocity in the lab frame, rad/s, one per sample. Drawn as an arrow; never integrated here. */
+  angularVelocities: Vec3[];
 }
 
 /** Sizes the simulation was run with. Never chosen by the renderer: every
@@ -97,6 +99,11 @@ export class SphereView {
   private turntable: THREE.Group | null = null;
   // Display-only: where the optimiser is asked to put the ball's centre. Follows the target-position field.
   private targetMarker: THREE.Group | null = null;
+  // Display-only arrow at the ball centre along the simulated ball omega. Direction and length come from the
+  // backend's ball_angular_velocities; the renderer only scales the length to fit the scene.
+  private omegaArrow: THREE.ArrowHelper | null = null;
+  private omegaMax = 0;
+  private readonly omegaToggle = el("input", { type: "checkbox" });
   private trajectory: SphereTrajectory | null = null;
   private clock: PlaybackClock | null = null;
 
@@ -166,6 +173,7 @@ export class SphereView {
       this.turntableSpin.row,
       this.buildModulation(),
       this.speed.row,
+      el("label", { class: "field toggle" }, [el("span", {}, ["show ball ω vector"]), this.omegaToggle]),
       el("div", { class: "buttons" }, [
         button("Run simulation", () => void this.attemptSimulate()),
         this.playButton,
@@ -196,6 +204,10 @@ export class SphereView {
     // "input" bubbles up from the three number inputs inside the row.
     this.targetPosition.row.addEventListener("input", () => this.updateTargetMarker());
     this.omegaPlot.onVisibilityChange = () => this.drawPaths();
+    this.omegaToggle.checked = true;
+    this.omegaToggle.addEventListener("change", () => {
+      if (this.clock) this.showAt(this.clock.time);
+    });
     this.build();
     this.frameToApparatus();
     this.applyPose();
@@ -399,6 +411,21 @@ export class SphereView {
     this.stage.content.add(this.turntable);
 
     this.buildTargetMarker();
+    this.buildOmegaArrow();
+  }
+
+  /** White, drawn through the ball so it stays visible while its root is inside the sphere. Hidden until
+   *  showAt() places it, because with no trajectory there is no omega to show. */
+  private buildOmegaArrow(): void {
+    const colour = 0xffffff;
+    this.omegaArrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 1, colour);
+    this.omegaArrow.visible = false;
+    this.omegaArrow.renderOrder = 10;
+    for (const part of [this.omegaArrow.line, this.omegaArrow.cone]) {
+      const material = part.material as THREE.Material;
+      material.depthTest = false;
+    }
+    this.stage.content.add(this.omegaArrow);
   }
 
   /** A green wireframe sphere the size of the ball, with a dot at its centre: where the optimiser wants the ball.
@@ -539,12 +566,21 @@ export class SphereView {
         return;
       }
       this.omegaPlot.set(body.times, body.turntable_angular_velocities, body.turntable_angular_velocities_constant);
+      const omegas: unknown = body.ball_angular_velocities;
+      if (
+        !Array.isArray(omegas) || omegas.length !== body.times.length ||
+        !omegas.every((w) => Array.isArray(w) && w.length === 3 && w.every(Number.isFinite))
+      ) {
+        this.setStatus("backend response has a missing or malformed ball_angular_velocities", "error");
+        return;
+      }
 
       this.setTrajectory({
         times: body.times,
         positions: body.ball_positions,
         orientations: body.ball_orientations,
         turntableAngles: body.turntable_angles,
+        angularVelocities: body.ball_angular_velocities,
       });
       // PlaybackClock needs velocities for its own sampling; the sphere view
       // reads orientation out of the trajectory itself, via showAt().
@@ -602,6 +638,7 @@ export class SphereView {
   /** Accept a real trajectory once the student produces one. Unused today. */
   setTrajectory(trajectory: SphereTrajectory | null): void {
     this.trajectory = trajectory;
+    this.omegaMax = trajectory ? Math.max(...trajectory.angularVelocities.map((w) => Math.hypot(...w))) : 0;
   }
 
   /** Display-only pose lookup with SLERP between supplied samples.
@@ -622,7 +659,25 @@ export class SphereView {
     // above: the angles themselves came from the simulation.
     const angle = turntableAngles[i] + alpha * (turntableAngles[j] - turntableAngles[i]);
     this.setTurntableAngle(angle);
+    this.showOmegaArrow(i, j, alpha);
     this.omegaPlot.setTime(time);
+  }
+
+  /** Lerp the simulated omega between samples (display-only, like the SLERP) and aim the arrow with it. The longest
+   *  omega in the run is drawn four ball radii long; lengths are proportional to |ω| and are not a unit. */
+  private showOmegaArrow(i: number, j: number, alpha: number): void {
+    const arrow = this.omegaArrow;
+    if (!arrow || !this.trajectory || !this.sphere) return;
+    const wi = this.trajectory.angularVelocities[i];
+    const wj = this.trajectory.angularVelocities[j];
+    const w = new THREE.Vector3(...wi).lerp(new THREE.Vector3(...wj), alpha);
+    const speed = w.length();
+    arrow.visible = this.omegaToggle.checked && speed > 0 && this.omegaMax > 0;
+    if (!arrow.visible) return;
+    const length = (speed / this.omegaMax) * 4 * this.geometry.ballRadius;
+    arrow.position.copy(this.sphere.position);
+    arrow.setDirection(w.divideScalar(speed));
+    arrow.setLength(length, Math.min(0.4 * length, this.geometry.ballRadius), Math.min(0.2 * length, 0.5 * this.geometry.ballRadius));
   }
 
   private togglePlay(): void {
