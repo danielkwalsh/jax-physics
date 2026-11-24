@@ -84,19 +84,25 @@ class SphereRequest(BaseModel):
     turntable_thickness: float = Field(default=0.01, gt=0)
     # Signed: the turntable may spin either way, and 0 means stationary.
     turntable_angular_velocity: float = Field(default=9.6)
-    # Optional sine-series modulation of the turntable's spin. Omit control_coefficients (None) for the plain
-    # constant-spin model; sending zeros is a different request that merely produces the same numbers.
+    # Optional control drive: an affine ramp from control_start_omega at t_control to control_final_omega at
+    # t_control_end, plus a sine series over the same span; after t_control_end the spin stays at
+    # control_final_omega. Omit control_coefficients (None) for the plain constant-spin model; sending zeros is a
+    # different request.
     control_coefficients: list[float] | None = Field(default=None, max_length=64)
     t_control: float = Field(default=0.0, ge=0)
-    control_length: float | None = Field(default=None, gt=0)
+    t_control_end: float | None = Field(default=None)
+    control_start_omega: float | None = Field(default=None)
+    control_final_omega: float | None = Field(default=None)
 
 
 class OptimizeRequest(SphereRequest):
     """A simulation request plus what the optimiser needs. The coefficients are the starting point, so they and
-    the series length are required here, unlike for a plain simulation."""
+    the control end and the two spins are required here, unlike for a plain simulation."""
 
     control_coefficients: list[float] = Field(min_length=1, max_length=64)
-    control_length: float = Field(gt=0)
+    t_control_end: float
+    control_start_omega: float
+    control_final_omega: float
     target_position: list[float] = Field(min_length=3, max_length=3)
     num_iterations: int = Field(default=100, ge=1, le=sphere.MAX_ITERATIONS)
 

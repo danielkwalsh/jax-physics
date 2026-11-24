@@ -231,12 +231,13 @@ never evaluates the drive. (Euler uses the value at the left end of each step, s
 value at a sample time is the drive at that instant, not an average over the step.)
 
 **Optimiser.** `POST /api/sphere/optimize` takes the simulation inputs plus `target_position`, `num_iterations`
-(1 to 2000) and the starting `control_coefficients`, `control_length` and `t_control`. It calls
+(1 to 2000) and the starting `control_coefficients`, `control_start_omega`, `control_final_omega`, `t_control` and `t_control_end`. It calls
 `optimize_fourier_amplitudes(initial_state, params, times, target_position, num_iterations)` in
 `sphere_on_turntable.py`, all plain values, with the search starting from `params.control_coefficients`. The model
-returns `(coefficients, losses)`: coefficients of the same length as it was given and one loss per iteration
+returns `(coefficients, start_omega, final_omega, losses)`: coefficients of the same length as it was given, the
+fitted start and final spins as scalars, and one loss per iteration
 (`losses[0]` is the loss before any update). The adapter checks shapes and finiteness and returns them unchanged.
-The viewer writes the coefficients into its sliders (widening their range if needed, never clamping) and does not
+The response also carries `control_start_omega` and `control_final_omega`. The viewer writes the coefficients into its sliders and the spins into their fields (widening their range if needed, never clamping) and does not
 simulate until asked.
 
 #### Who builds the state
@@ -286,10 +287,14 @@ TurntableParams(ball_radius=..., ball_mass=..., turntable_radius=...,
 The class itself is the factory: all five arrive as plain floats, **passed by keyword**, and any other
 field (friction constants, the drive) keeps its default, so adding a field needs no change here.
 
-**Optional turntable modulation.** `control_coefficients` (plain floats, 1 to 64), `t_control` and `control_length`
-are passed by keyword *only when the viewer's modulation switch is on*. When it is off they are omitted, not sent as
-zeros, so the model runs its own defaults. The adapter validates them (finite, `0 <= t_control < duration`,
-`control_length > 0`) and raises rather than repairing; the series itself is evaluated only by your JAX code. Parameter names are
+**Optional turntable control drive.** `control_coefficients` (plain floats, 1 to 64), `t_control`, `t_control_end`,
+`control_start_omega` and `control_final_omega` are passed by keyword *only when the viewer's control switch is on*.
+When it is off they are omitted, not sent as zeros, so the model runs its own defaults (a constant spin). Before
+`t_control` the spin is the constant one, so it jumps there. From `t_control` to `t_control_end` it is an affine ramp
+from `control_start_omega` to `control_final_omega` plus the sine series, whose basis spans exactly that interval.
+After `t_control_end` it holds `control_final_omega`. The adapter validates the numbers (finite,
+`0 <= t_control < duration`, `t_control_end > t_control`; the end may lie beyond the run) and raises rather than
+repairing. The drive is evaluated only by your JAX code. Parameter names are
 therefore part of the contract and their order is not — which is the point,
 since inserting a parameter into a positional call silently shifts every
 argument after it.

@@ -62,12 +62,14 @@ const TURNTABLE_PRESET = {
   turntableRadius: 0.32,
   turntableThickness: 0.01,
   turntableSpin: 9,
-  // The sine series is on, starting at t_c = 2 s and longer than the run, so the run covers only its first 8 of
-  // 15 seconds and the end of the window is unconstrained. The coefficients are what an optimiser run produced,
-  // kept to the three decimals the sliders display.
+  // The control drive runs from t_c = 0 to t_end = 8 s: an affine ramp from the start spin to the final spin, plus
+  // the sine series over the same span. The spin then holds the final value for the last 2 s of the run. The coefficients are what an optimiser run produced for the
+  // previous drive, kept to the three decimals the sliders display; they are a starting point, not an optimum.
   modulate: true,
-  controlStart: 2,
-  controlLength: 15,
+  controlStart: 0,
+  controlEnd: 8,
+  controlStartOmega: 10,
+  controlFinalOmega: 9,
   modes: [
     -0.515, 0.108, 0.766, 0.574, 0.48, 0.458, 0.356, 0.279, 0.109, 0.038,
     -0.031, -0.153, -0.22, -0.325, -0.316, -0.353, -0.47, -0.378, -0.223, -0.427,
@@ -114,11 +116,13 @@ export class SphereView {
   private readonly turntableRadius = scalarField("turntable radius (m)", TURNTABLE_PRESET.turntableRadius, 0.1, 0.01);
   private readonly turntableThickness = scalarField("turntable thickness (m)", TURNTABLE_PRESET.turntableThickness, 0.01, 0.001);
   private readonly turntableSpin = scalarField("turntable ω (rad/s, +z)", TURNTABLE_PRESET.turntableSpin, 0.1);
-  // Optional modulation of the spin: a sine series switched on at t_c. Off means the request omits it entirely,
+  // Optional control of the spin from t_c: an affine ramp plus a sine series. Off means the request omits it entirely,
   // so the backend runs the plain constant-spin model rather than a series whose coefficients happen to be zero.
   private readonly modulationToggle = el("input", { type: "checkbox" });
   private readonly controlStart = scalarField("start t_c (s)", TURNTABLE_PRESET.controlStart, 1, 0);
-  private readonly controlLength = scalarField("series length L (s)", TURNTABLE_PRESET.controlLength, 1, 0.001);
+  private readonly controlEnd = scalarField("end t_end (s)", TURNTABLE_PRESET.controlEnd, 1, 0.001);
+  private readonly controlStartOmega = scalarField("start spin ω_start (rad/s)", TURNTABLE_PRESET.controlStartOmega, 0.1);
+  private readonly controlFinalOmega = scalarField("final spin ω_end (rad/s)", TURNTABLE_PRESET.controlFinalOmega, 0.1);
   private readonly modes = Array.from({ length: MODE_COUNT }, (_, i) =>
     rangeField(`mode ${i + 1}: b${i + 1} (rad/s)`, -MODE_LIMIT, MODE_LIMIT, 0.05, TURNTABLE_PRESET.modes[i], 3),
   );
@@ -201,11 +205,15 @@ export class SphereView {
   private buildModulation(): HTMLElement {
     this.modulation.append(
       el("p", { class: "hint" }, [
-        "Spin = ω + Σ bₖ sin(kπτ/L) for t ≥ t_c, where τ = t − t_c. The series is zero at t_c and again at t_c + L, " +
-          "then repeats with period 2L. Computed by your JAX code.",
+        "Before t_c the spin is the constant above. From t_c to t_end, with τ = t − t_c and L = t_end − t_c: " +
+          "spin = ω_start + (ω_end − ω_start) τ/L + Σ bₖ sin(kπτ/L). The sines vanish at both ends, so the spin " +
+          "starts at ω_start and reaches ω_end at t_end, then holds ω_end. The optimiser fits both spins and the " +
+          "bₖ; t_c and t_end are fixed. Computed by your JAX code.",
       ]),
       this.controlStart.row,
-      this.controlLength.row,
+      this.controlEnd.row,
+      this.controlStartOmega.row,
+      this.controlFinalOmega.row,
       ...this.modes.map((mode) => mode.row),
       el("div", { class: "buttons" }, [button("Zero all modes", () => this.zeroModes())]),
     );
@@ -264,7 +272,9 @@ export class SphereView {
           ...this.baseRequest(),
           control_coefficients: this.modes.map((mode) => mode.read()),
           t_control: this.controlStart.read(),
-          control_length: this.controlLength.read(),
+          t_control_end: this.controlEnd.read(),
+          control_start_omega: this.controlStartOmega.read(),
+          control_final_omega: this.controlFinalOmega.read(),
           target_position: this.targetPosition.read(),
           num_iterations: Math.round(this.iterations.read()),
         }),
@@ -275,8 +285,12 @@ export class SphereView {
         return;
       }
       const found: unknown = body.control_coefficients;
+      const foundStartOmega: unknown = body.control_start_omega;
+      const foundFinalOmega: unknown = body.control_final_omega;
       const losses: unknown = body.losses;
       if (
+        typeof foundStartOmega !== "number" || !Number.isFinite(foundStartOmega) ||
+        typeof foundFinalOmega !== "number" || !Number.isFinite(foundFinalOmega) ||
         !Array.isArray(found) || found.length !== this.modes.length || !found.every(Number.isFinite) ||
         !Array.isArray(losses) || losses.length === 0
       ) {
@@ -292,6 +306,8 @@ export class SphereView {
         mode.setLimits(-limit, limit);
         mode.write(found[i]);
       });
+      this.controlStartOmega.write(foundStartOmega);
+      this.controlFinalOmega.write(foundFinalOmega);
       this.modulationToggle.checked = true;
       this.modulation.disabled = false;
 
@@ -299,6 +315,7 @@ export class SphereView {
       const last = losses[losses.length - 1] as number;
       this.setStatus(
         `optimised: loss ${first.toPrecision(4)} → ${last.toPrecision(4)} over ${losses.length} iterations` +
+          `; ω_start = ${foundStartOmega.toPrecision(4)}, ω_end = ${foundFinalOmega.toPrecision(4)}` +
           (widened ? `; sliders widened to ±${limit}` : "") +
           ". Press Run to simulate.",
         "ok",
@@ -316,7 +333,9 @@ export class SphereView {
     return {
       control_coefficients: this.modes.map((mode) => mode.read()),
       t_control: this.controlStart.read(),
-      control_length: this.controlLength.read(),
+      t_control_end: this.controlEnd.read(),
+      control_start_omega: this.controlStartOmega.read(),
+      control_final_omega: this.controlFinalOmega.read(),
     };
   }
 
@@ -338,7 +357,9 @@ export class SphereView {
     this.modulationToggle.checked = p.modulate;
     this.modulation.disabled = !p.modulate;
     this.controlStart.write(p.controlStart);
-    this.controlLength.write(p.controlLength);
+    this.controlEnd.write(p.controlEnd);
+    this.controlStartOmega.write(p.controlStartOmega);
+    this.controlFinalOmega.write(p.controlFinalOmega);
     this.modes.forEach((mode, i) => {
       mode.setLimits(-MODE_LIMIT, MODE_LIMIT);
       mode.write(p.modes[i]);

@@ -251,7 +251,9 @@ class _FakeParams:
     turntable_thickness: object
     turntable_angular_velocity: object
     t_control: object = 0.0
-    control_length: object = 1.0
+    t_control_end: object = 1.0
+    control_start_omega: object = None
+    control_final_omega: object = None
     control_coefficients: object = None
 
     @property
@@ -273,7 +275,7 @@ class _FakeSphereModule:
 
         def optimizer(initial_state, params, times, target, num_iterations):
             self.optimizer_calls.append((params, target, num_iterations))
-            return np.full(len(params.control_coefficients), 0.5), np.linspace(2.0, 1.0, num_iterations)
+            return np.full(len(params.control_coefficients), 0.5), 9.5, 6.5, np.linspace(2.0, 1.0, num_iterations)
 
         self.optimizer = optimizer
 
@@ -562,36 +564,57 @@ def test_exported_model_matches_the_jax_simulator(module):
 
 # --- turntable sine-series drive ------------------------------------------
 
+CONTROL_A = {"t_control_end": 0.9, "control_start_omega": 8.0, "control_final_omega": 7.0}
+CONTROL_B = {"t_control_end": 5.0, "control_start_omega": 2.0, "control_final_omega": 1.0}  # beyond the run: allowed
+CONTROL_C = {"t_control_end": 0.8, "control_start_omega": 10.0, "control_final_omega": 6.0}
+
 
 def test_control_fields_reach_the_model_by_keyword_as_plain_values(monkeypatch):
     fake = _FakeSphereModule(_sphere_history(99))
     monkeypatch.setattr(sphere, "_sphere", fake)
     sphere.simulate_sphere(
-        duration=1.0, dt=0.01, control_coefficients=[0.5, -0.25], t_control=0.2, control_length=0.7
+        duration=1.0, dt=0.01, control_coefficients=[0.5, -0.25], t_control=0.2, **CONTROL_A
     )
     call = fake.params_calls[0]
     assert call["control_coefficients"] == [0.5, -0.25] and type(call["control_coefficients"]) is list
-    assert call["t_control"] == 0.2 and call["control_length"] == 0.7
+    assert call["t_control"] == 0.2 and call["control_final_omega"] == 7.0
+    # The sine basis spans t_control to the end of the run; the length is derived, never requested.
+    assert call["t_control_end"] == 0.9 and "control_length" not in call
 
 
 def test_leaving_the_drive_off_sends_no_control_keywords(monkeypatch):
     """Opting out is the original call, not a request full of zeros."""
     fake = _FakeSphereModule(_sphere_history(99))
     monkeypatch.setattr(sphere, "_sphere", fake)
-    sphere.simulate_sphere(duration=1.0, dt=0.01, t_control=0.2, control_length=0.7)
-    assert not {"control_coefficients", "t_control", "control_length"} & fake.params_calls[0].keys()
+    sphere.simulate_sphere(duration=1.0, dt=0.01, t_control=0.2, **CONTROL_A)
+    controls = {"control_coefficients", "t_control", "t_control_end", "control_start_omega", "control_final_omega"}
+    assert not controls & fake.params_calls[0].keys()
 
 
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
         ({"control_coefficients": []}, "control_coefficients needs"),
-        ({"control_coefficients": [0.0] * 65, "control_length": 1.0}, "control_coefficients needs"),
-        ({"control_coefficients": [float("nan")], "control_length": 1.0}, "control_coefficients must be finite"),
-        ({"control_coefficients": [0.1]}, "control_length is required"),
-        ({"control_coefficients": [0.1], "control_length": 0.0}, "control_length must be positive"),
-        ({"control_coefficients": [0.1], "control_length": 1.0, "t_control": -0.1}, "t_control must lie"),
-        ({"control_coefficients": [0.1], "control_length": 1.0, "t_control": 1.0}, "t_control must lie"),
+        ({"control_coefficients": [0.0] * 65, **CONTROL_B}, "control_coefficients needs"),
+        ({"control_coefficients": [float("nan")], **CONTROL_B}, "control_coefficients must be finite"),
+        ({"control_coefficients": [0.1], "t_control_end": 1.0, "control_final_omega": 1.0},
+         "control_start_omega is required"),
+        ({"control_coefficients": [0.1], "t_control_end": 1.0, "control_start_omega": 2.0},
+         "control_final_omega is required"),
+        ({"control_coefficients": [0.1], **{**CONTROL_B, "control_start_omega": float("inf")}},
+         "control_start_omega must be finite"),
+        ({"control_coefficients": [0.1], **{**CONTROL_B, "control_final_omega": float("nan")}},
+         "control_final_omega must be finite"),
+        ({"control_coefficients": [0.1], **CONTROL_B, "t_control": -0.1}, "t_control must lie"),
+        ({"control_coefficients": [0.1], **CONTROL_B, "t_control": 1.0}, "t_control must lie"),
+        ({"control_coefficients": [0.1], "control_start_omega": 2.0, "control_final_omega": 1.0},
+         "t_control_end is required"),
+        ({"control_coefficients": [0.1], **{**CONTROL_B, "t_control_end": 0.0}, "t_control": 0.2},
+         "t_control_end must be after t_control"),
+        ({"control_coefficients": [0.1], **{**CONTROL_B, "t_control_end": 0.2}, "t_control": 0.2},
+         "t_control_end must be after t_control"),
+        ({"control_coefficients": [0.1], **{**CONTROL_B, "t_control_end": float("nan")}},
+         "t_control_end must be finite"),
     ],
 )
 def test_bad_control_requests_are_refused_with_a_specific_message(kwargs, message):
@@ -599,17 +622,21 @@ def test_bad_control_requests_are_refused_with_a_specific_message(kwargs, messag
         sphere.simulate_sphere(duration=1.0, dt=0.01, **kwargs)
 
 
-def test_the_real_model_ignores_zero_modes_and_responds_to_nonzero_ones():
-    """End to end through sphere_on_turntable.py: zeros equal the plain run exactly; a mode changes the ball."""
-    common = {"position0": [0.1, 0, 0.02], "duration": 1.0, "dt": 0.005}
-    plain = sphere.simulate_sphere(**common)
-    zeros = sphere.simulate_sphere(**common, control_coefficients=[0.0] * 5, t_control=0.1, control_length=0.8)
-    driven = sphere.simulate_sphere(**common, control_coefficients=[2.0, 0, 0, 0, 0], t_control=0.1, control_length=0.8)
+def test_the_real_model_with_zero_modes_follows_the_affine_ramp_and_modes_change_the_ball():
+    """End to end through sphere_on_turntable.py: zero modes leave the ramp from the start spin to the final
+    spin at t_control_end and hold it after; a mode changes the ball."""
+    common = {
+        "position0": [0.1, 0, 0.02], "angular_velocity0": [50.0, 0, 0], "duration": 1.0, "dt": 0.005,
+        **CONTROL_C, "t_control": 0.1,
+    }
+    zeros = sphere.simulate_sphere(**common, control_coefficients=[0.0] * 5)
+    driven = sphere.simulate_sphere(**common, control_coefficients=[2.0, 0, 0, 0, 0])
 
-    assert zeros["ball_positions"] == plain["ball_positions"]
-    assert zeros["turntable_angles"] == plain["turntable_angles"]
-    assert driven["turntable_angles"] != plain["turntable_angles"]
-    assert driven["ball_positions"] != plain["ball_positions"]
+    times = np.asarray(zeros["times"])
+    ramp = np.where(times < 0.1, 9.6, np.where(times <= 0.8, 10.0 + (6.0 - 10.0) * (times - 0.1) / 0.7, 6.0))
+    np.testing.assert_allclose(zeros["turntable_angular_velocities"], ramp, atol=1e-9)
+    assert driven["ball_positions"] != zeros["ball_positions"]
+    assert zeros["turntable_angular_velocities_constant"] == [9.6] * len(times)
 
 
 # --- sampled drive ---------------------------------------------------------
@@ -644,11 +671,12 @@ def test_the_constant_drive_is_sampled_from_params_built_without_the_series(monk
     fake.omega_history = history
     monkeypatch.setattr(sphere, "_sphere", fake)
     result = sphere.simulate_sphere(
-        duration=1.0, dt=0.01, control_coefficients=[0.5], t_control=0.2, control_length=0.7
+        duration=1.0, dt=0.01, control_coefficients=[0.5], t_control=0.2, **CONTROL_A
     )
 
     assert [p.control_coefficients for p in seen] == [[0.5], None]
-    assert not {"control_coefficients", "t_control", "control_length"} & fake.params_calls[1].keys()
+    controls = {"control_coefficients", "t_control", "t_control_end", "control_start_omega", "control_final_omega"}
+    assert not controls & fake.params_calls[1].keys()
     assert result["turntable_angular_velocities_constant"] == [9.6] * len(result["times"])
     assert result["turntable_angular_velocities"] == [9.6 + t for t in result["times"]]
 
@@ -661,8 +689,8 @@ def test_with_modulation_off_the_two_drive_traces_are_equal(monkeypatch):
 
 def test_the_real_constant_trace_is_the_spin_and_the_modulated_trace_is_not():
     result = sphere.simulate_sphere(
-        duration=1.0, dt=0.005, turntable_angular_velocity=9.0,
-        control_coefficients=[0.8, -0.4], t_control=0.2, control_length=0.6,
+        duration=1.0, dt=0.005, turntable_angular_velocity=9.0, position0=[0.1, 0.0, 0.02],
+        angular_velocity0=[50.0, 0.0, 0.0], control_coefficients=[0.8, -0.4], t_control=0.2, **CONTROL_C,
     )
     assert set(result["turntable_angular_velocities_constant"]) == {9.0}
     assert result["turntable_angular_velocities"] != result["turntable_angular_velocities_constant"]
@@ -672,7 +700,7 @@ def test_the_constant_ball_path_is_the_run_without_modulation():
     """ball_positions_constant must equal what an unmodulated request returns, and differ from the modulated path."""
     common = {"duration": 1.0, "dt": 0.005, "turntable_angular_velocity": 9.0, "position0": [0.2, 0.0, 0.02]}
     modulated = sphere.simulate_sphere(
-        **common, control_coefficients=[3.0, -2.0], t_control=0.0, control_length=0.6
+        **common, control_coefficients=[3.0, -2.0], t_control=0.0, **CONTROL_C
     )
     plain = sphere.simulate_sphere(**common)
     assert modulated["ball_positions_constant"] == plain["ball_positions"]
@@ -701,20 +729,22 @@ def test_the_real_drive_history_is_the_drive_the_integrator_uses():
     from jax_physics import sphere_on_turntable as tt
 
     result = sphere.simulate_sphere(
-        duration=1.0, dt=0.005, control_coefficients=[0.8, -0.4], t_control=0.2, control_length=0.6
+        duration=1.0, dt=0.005, control_coefficients=[0.8, -0.4], t_control=0.2,
+        t_control_end=0.8, control_start_omega=10.0, control_final_omega=6.0,
     )
     params = tt.TurntableParams(
         ball_radius=0.02, ball_mass=0.024, turntable_radius=0.32, turntable_thickness=0.01,
-        turntable_angular_velocity=9.6, t_control=0.2, control_length=0.6, control_coefficients=[0.8, -0.4],
+        turntable_angular_velocity=9.6, t_control=0.2, t_control_end=0.8, control_start_omega=10.0,
+        control_final_omega=6.0, control_coefficients=[0.8, -0.4],
     )
     one_by_one = [float(tt.turntable_angular_velocity(t, params)) for t in result["times"]]
     np.testing.assert_allclose(result["turntable_angular_velocities"], one_by_one, atol=1e-12)
-    assert min(one_by_one) != max(one_by_one), "the series must actually modulate the spin"
+    assert min(one_by_one) != max(one_by_one), "the drive must actually change the spin"
 
 
 # --- optimiser -------------------------------------------------------------
 
-OPTIMIZE = {"target_position": [0.0, 0.0, 0.02], "control_coefficients": [0.1, 0.2], "control_length": 1.0}
+OPTIMIZE = {"target_position": [0.0, 0.0, 0.02], "control_coefficients": [0.1, 0.2], **CONTROL_C}
 
 
 def test_the_optimiser_gets_plain_values_and_starts_from_the_given_coefficients(monkeypatch):
@@ -725,7 +755,9 @@ def test_the_optimiser_gets_plain_values_and_starts_from_the_given_coefficients(
     params, target, count = fake.optimizer_calls[0]
     assert params.control_coefficients == [0.1, 0.2], "the search starts where the sliders were"
     assert target == [0.0, 0.0, 0.02] and type(target) is list and count == 7
+    assert params.control_start_omega == 10.0 and params.control_final_omega == 6.0, "and so do the spins"
     assert result["control_coefficients"] == [0.5, 0.5] and len(result["losses"]) == 7
+    assert result["control_start_omega"] == 9.5 and result["control_final_omega"] == 6.5
 
 
 @pytest.mark.parametrize(
@@ -747,10 +779,14 @@ def test_bad_optimise_requests_are_refused(override, message):
 @pytest.mark.parametrize(
     ("bad", "message"),
     [
-        (lambda *a: (np.zeros(3), np.zeros(4)), "returned coefficients of shape"),
-        (lambda *a: (np.zeros(2), np.zeros(5)), "returned losses of shape"),
-        (lambda *a: (np.array([np.nan, 0.0]), np.zeros(4)), "non-finite"),
-        (lambda *a: (np.zeros(2), np.full(4, np.inf)), "non-finite"),
+        (lambda *a: (np.zeros(3), 9.0, 6.0, np.zeros(4)), "returned coefficients of shape"),
+        (lambda *a: (np.zeros(2), 9.0, 6.0, np.zeros(5)), "returned losses of shape"),
+        (lambda *a: (np.array([np.nan, 0.0]), 9.0, 6.0, np.zeros(4)), "non-finite"),
+        (lambda *a: (np.zeros(2), 9.0, 6.0, np.full(4, np.inf)), "non-finite"),
+        (lambda *a: (np.zeros(2), np.zeros(2), 6.0, np.zeros(4)), "start spin of shape"),
+        (lambda *a: (np.zeros(2), 9.0, np.zeros(2), np.zeros(4)), "final spin of shape"),
+        (lambda *a: (np.zeros(2), np.nan, 6.0, np.zeros(4)), "non-finite"),
+        (lambda *a: (np.zeros(2), 9.0, np.nan, np.zeros(4)), "non-finite"),
     ],
 )
 def test_a_malformed_optimiser_result_is_refused_not_repaired(monkeypatch, bad, message):
@@ -769,11 +805,12 @@ def test_the_real_optimiser_returns_coefficients_that_improve_the_simulation():
 
     common = {
         "position0": [0.2, 0.0, 0.02], "angular_velocity0": [100.0, 0.0, 0.0], "duration": 0.5, "dt": 0.005,
-        "target_position": [0.1, 0.0, 0.02], "control_length": 0.5,
+        "target_position": [0.1, 0.0, 0.02], **CONTROL_C,
     }
     start = [0.0, 0.0, 0.0]
     result = sphere.optimize_sphere(**common, control_coefficients=start, num_iterations=40)
     assert len(result["control_coefficients"]) == 3 and np.isfinite(result["losses"]).all()
+    assert result["control_start_omega"] != 10.0 and result["control_final_omega"] != 6.0, "both spins are fitted"
     assert result["losses"][-1] < result["losses"][0], "the loss should fall over the run"
 
     state0 = tt.TurntableState.from_components(
@@ -782,12 +819,14 @@ def test_the_real_optimiser_returns_coefficients_that_improve_the_simulation():
     times = jnp.asarray(sphere.build_times(0.5, 0.005))
     base = tt.TurntableParams(
         ball_radius=0.02, ball_mass=0.024, turntable_radius=0.32, turntable_thickness=0.01,
-        turntable_angular_velocity=9.6, control_length=0.5,
+        turntable_angular_velocity=9.6, t_control_end=0.8, control_start_omega=10.0, control_final_omega=6.0,
     )
     mask = times[1:] >= base.t_control
     target = jnp.array([0.1, 0.0, 0.02])
 
-    def score(c):
-        return float(tt.control_loss_with_explicit_fourier_params(state0, jnp.asarray(c), base, times, target, mask))
+    def score(c, start_omega, final_omega):
+        parameters = (jnp.asarray(c), jnp.asarray(start_omega), jnp.asarray(final_omega))
+        return float(tt.control_loss_with_explicit_control_params(state0, parameters, base, times, target, mask))
 
-    assert score(result["control_coefficients"]) < score(start)
+    fitted = score(result["control_coefficients"], result["control_start_omega"], result["control_final_omega"])
+    assert fitted < score(start, 10.0, 6.0)

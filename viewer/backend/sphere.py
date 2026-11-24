@@ -41,9 +41,9 @@ PARAMS_FACTORY = "TurntableParams"
 #: `(params, times) -> (N,)`; the model owns vectorising it, which keeps JAX out of this adapter.
 OMEGA_HISTORY = "turntable_angular_velocity_history"
 
-#: Tunes the drive's sine coefficients to steer the ball to a target. Called as
-#: `(initial_state, params, times, target_position, num_iterations) -> (coefficients, losses)`, with the starting
-#: coefficients taken from `params`. The loop, the loss and the optimiser all belong to the model.
+#: Tunes the drive's sine coefficients and start and final spins to steer the ball to a target. Called as
+#: `(initial_state, params, times, target_position, num_iterations) -> (coefficients, start_omega, final_omega,
+#: losses)`, with the starting values taken from `params`. The loop, the loss and the optimiser all belong to the model.
 OPTIMIZER = "optimize_fourier_amplitudes"
 
 #: Each iteration is a full simulation plus its gradient, so an unbounded request would tie the server up.
@@ -110,15 +110,17 @@ _PARAMS_HELP = (
 
 
 _OMEGA_HELP = (
-    f"{SPHERE_PATH.name} must define {OMEGA_HISTORY}(params, times), returning the turntable's angular velocity at "
-    f"each time as an array of shape (len(times),). Vectorising your drive function with jax.vmap is the natural form."
+    f"{SPHERE_PATH.name} must define {OMEGA_HISTORY}(params, times), returning the turntable's "
+    f"angular velocity at each time as an array of shape (len(times),). Vectorising your drive function with "
+    f"jax.vmap is the natural form."
 )
 
 
 _OPTIMIZER_HELP = (
     f"{SPHERE_PATH.name} must define {OPTIMIZER}(initial_state, params, times, target_position, num_iterations), "
-    f"returning (coefficients, losses): coefficients with the same length as params.control_coefficients, and one "
-    f"loss per iteration. It starts from the coefficients already in params."
+    f"returning (coefficients, start_omega, final_omega, losses): coefficients with the same length as "
+    f"params.control_coefficients, the two spins as scalars, and one loss per iteration. It starts from the "
+    f"values already in params."
 )
 
 
@@ -176,7 +178,8 @@ def _required(name: str, help_text: str):
 
 def _build_problem(
     position0, velocity0, orientation0, angular_velocity0, turntable_angle0, duration, dt, ball_radius, ball_mass,
-    turntable_radius, turntable_thickness, turntable_angular_velocity, control_coefficients, t_control, control_length,
+    turntable_radius, turntable_thickness, turntable_angular_velocity, control_coefficients, t_control,
+    t_control_end, control_start_omega, control_final_omega,
 ):
     """Validate every input and build the model's initial state and params. Shared by simulating and optimising."""
     x0 = validate_vector("position0", position0 if position0 is not None else [0, 0, 0], 3, np.float64)
@@ -204,7 +207,9 @@ def _build_problem(
     angle0 = validate_finite_scalar("turntable_angle0", turntable_angle0)
 
     times = build_times(duration, dt)
-    control = _validate_control(control_coefficients, t_control, control_length, duration)
+    control = _validate_control(
+        control_coefficients, t_control, t_control_end, control_start_omega, control_final_omega, duration
+    )
 
     if not _sphere.exists:
         raise SphereNotImplemented(f"no sphere module at {SPHERE_PATH}")
@@ -236,7 +241,9 @@ def simulate_sphere(
     turntable_angular_velocity: float = 9.6,
     control_coefficients: list[float] | None = None,
     t_control: float = 0.0,
-    control_length: float | None = None,
+    t_control_end: float | None = None,
+    control_start_omega: float | None = None,
+    control_final_omega: float | None = None,
 ) -> dict:
     """Run the student's sphere model and return contract-shaped plain data.
 
@@ -244,14 +251,15 @@ def simulate_sphere(
         SphereNotImplemented: while `run_sphere_simulation` is still a stub.
         ContractError: if inputs or the returned trajectory break the contract.
 
-    The turntable drive is a constant plus an optional sine series that switches on at `t_control`. Leaving
-    `control_coefficients` as None leaves it out of the params call altogether, so the model runs exactly as it did
-    before the series existed; the adapter never substitutes zeros on the model's behalf.
+    The turntable drive is a constant spin until `t_control`; with control on, an affine ramp from `control_start_omega`
+    to `control_final_omega` at `t_control_end`, plus a sine series over the same span, then `control_final_omega`
+    held constant. Leaving `control_coefficients` as None leaves the drive out of the params call altogether, so the
+    model runs exactly as it did before the series existed; the adapter never substitutes zeros on the model's behalf.
     """
     initial_state, params, times, fixed = _build_problem(
         position0, velocity0, orientation0, angular_velocity0, turntable_angle0, duration, dt, ball_radius,
         ball_mass, turntable_radius, turntable_thickness, turntable_angular_velocity, control_coefficients,
-        t_control, control_length,
+        t_control, t_control_end, control_start_omega, control_final_omega,
     )
     omega_history = _required(OMEGA_HISTORY, _OMEGA_HELP)
     run = _required(ENTRY_POINT, f"{SPHERE_PATH.name} must define {ENTRY_POINT}(initial_state, params, times).")
@@ -283,7 +291,9 @@ def simulate_sphere(
 def optimize_sphere(
     target_position: list[float],
     control_coefficients: list[float],
-    control_length: float,
+    control_start_omega: float,
+    control_final_omega: float,
+    t_control_end: float,
     t_control: float = 0.0,
     num_iterations: int = 100,
     position0: list[float] | None = None,
@@ -299,11 +309,11 @@ def optimize_sphere(
     turntable_thickness: float = 0.01,
     turntable_angular_velocity: float = 9.6,
 ) -> dict:
-    """Run the model's optimiser and return the coefficients it found, with the loss history.
+    """Run the model's optimiser and return the coefficients and final spin it found, with the loss history.
 
     Takes the same inputs as `simulate_sphere`, which it validates the same way, plus a target and an iteration
-    count. `control_coefficients` is the starting point. Nothing is simulated for display and nothing is clamped:
-    the caller decides what to do with the result.
+    count. `control_coefficients` and the two spins are the starting point. Nothing is simulated for display
+    and nothing is clamped: the caller decides what to do with the result.
     """
     target = validate_vector("target_position", target_position, 3, np.float64)
     valid_count = isinstance(num_iterations, int) and not isinstance(num_iterations, bool)
@@ -313,11 +323,13 @@ def optimize_sphere(
     initial_state, params, times, _ = _build_problem(
         position0, velocity0, orientation0, angular_velocity0, turntable_angle0, duration, dt, ball_radius,
         ball_mass, turntable_radius, turntable_thickness, turntable_angular_velocity, control_coefficients,
-        t_control, control_length,
+        t_control, t_control_end, control_start_omega, control_final_omega,
     )
     optimize = _required(OPTIMIZER, _OPTIMIZER_HELP)
     try:
-        found, losses = optimize(initial_state, params, times, target.tolist(), num_iterations)
+        found, found_start_omega, found_final_omega, losses = optimize(
+            initial_state, params, times, target.tolist(), num_iterations
+        )
     except NotImplementedError as error:
         raise SphereNotImplemented(str(error)) from error
 
@@ -327,6 +339,13 @@ def optimize_sphere(
             f"{OPTIMIZER} returned coefficients of shape {found.shape}, expected ({len(control_coefficients)},)"
         )
     check_finite(f"{OPTIMIZER} coefficients", found)
+    spins = {}
+    for label, value in (("start", found_start_omega), ("final", found_final_omega)):
+        spin = np.asarray(value, dtype=np.float64)
+        if spin.shape != ():
+            raise ContractError(f"{OPTIMIZER} returned a {label} spin of shape {spin.shape}, expected a scalar")
+        check_finite(f"{OPTIMIZER} {label} spin", spin)
+        spins[label] = float(spin)
     losses = np.asarray(losses, dtype=np.float64)
     if losses.shape != (num_iterations,):
         raise ContractError(f"{OPTIMIZER} returned losses of shape {losses.shape}, expected ({num_iterations},)")
@@ -334,6 +353,8 @@ def optimize_sphere(
 
     return {
         "control_coefficients": found.tolist(),
+        "control_start_omega": spins["start"],
+        "control_final_omega": spins["final"],
         "losses": losses.tolist(),
         "num_iterations": num_iterations,
         "target_position": target.tolist(),
@@ -354,9 +375,18 @@ MAX_CONTROL_MODES = 64
 
 
 def _validate_control(
-    coefficients: list[float] | None, t_control: float, length: float | None, duration: float
+    coefficients: list[float] | None,
+    t_control: float,
+    t_control_end: float | None,
+    start_omega: float | None,
+    final_omega: float | None,
+    duration: float,
 ) -> dict:
-    """Check the sine-series drive and return the extra params keywords, or {} when it is switched off."""
+    """Check the control drive and return the extra params keywords, or {} when it is switched off.
+
+    The sine basis spans t_control to t_control_end. The end may lie beyond the run (the drive is then cut off at the
+    run's end) but must come after the start.
+    """
     if coefficients is None:
         return {}
     if not 1 <= len(coefficients) <= MAX_CONTROL_MODES:
@@ -365,12 +395,21 @@ def _validate_control(
     start = validate_finite_scalar("t_control", t_control)
     if not 0 <= start < duration:
         raise ContractError(f"t_control must lie in [0, duration) = [0, {duration}), got {start}")
-    if length is None:
-        raise ContractError("control_length is required when control_coefficients is given")
+    if t_control_end is None:
+        raise ContractError("t_control_end is required when control_coefficients is given")
+    end = validate_finite_scalar("t_control_end", t_control_end)
+    if end <= start:
+        raise ContractError(f"t_control_end must be after t_control = {start}, got {end}")
+    if start_omega is None:
+        raise ContractError("control_start_omega is required when control_coefficients is given")
+    if final_omega is None:
+        raise ContractError("control_final_omega is required when control_coefficients is given")
     # Plain floats and a list, like everything else the model receives.
     return {
         "t_control": start,
-        "control_length": validate_positive_scalar("control_length", length),
+        "t_control_end": end,
+        "control_start_omega": validate_finite_scalar("control_start_omega", start_omega),
+        "control_final_omega": validate_finite_scalar("control_final_omega", final_omega),
         "control_coefficients": modes.tolist(),
     }
 

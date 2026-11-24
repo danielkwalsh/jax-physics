@@ -75,15 +75,21 @@ class TurntableParams:
     # buried in a function body is invisible to jax.grad as a parameter.
     gravity: jax.Array = 9.81
     mu_static: jax.Array = 0.2
-    mu_kinetic: jax.Array = 0.005
+    mu_kinetic: jax.Array = 0.1
     # Relative speed below which the static branch is used, and the exponent
     # shaping the ramp within it. Regularisation of an otherwise
     # discontinuous law, not measured properties of the surfaces.
-    speed_thresh: jax.Array = 1.0
+    speed_thresh: jax.Array = 0.01
     nonlinear_power: jax.Array = 1.0
 
+    # The control drive, active from t_control to t_control_end; after that the spin stays at control_final_omega.
+    # Giving `control_start_omega` and `control_final_omega` switches it on; both None leaves the turntable at the
+    # constant `turntable_angular_velocity`. The interval length t_control_end - t_control is the period of the
+    # sine basis. None of these is optimised over.
     t_control: jax.Array = 0.0
-    control_length: jax.Array = 1.0
+    t_control_end: jax.Array = 1.0
+    control_start_omega: jax.Array | None = None
+    control_final_omega: jax.Array | None = None
     # An array default must come from a factory: dataclasses reject unhashable defaults.
     control_coefficients: jax.Array = dataclasses.field(default_factory=lambda: jnp.array([0.0]))
 
@@ -111,7 +117,25 @@ def fourier_helper(x, coefficients, domain_length):
     return jnp.dot(coefficients, sine_basis)
 
 def turntable_angular_velocity(time, params):
-    return params.turntable_angular_velocity + jax.lax.cond(time <= params.t_control, lambda: 0.0, lambda: fourier_helper(time - params.t_control, params.control_coefficients, params.control_length)) # params.turntable_angular_velocity - 0.19 * jnp.exp(-time/16) * jnp.sin(2*jnp.pi/16.25*time)
+    """Constant spin before t_control, a controlled interval, then the final spin held constant.
+
+    On t_control <= time <= t_control_end, with tau = time - t_control and L = t_control_end - t_control:
+        omega = start + (final - start) * tau / L + sum_k b_k sin(k pi tau / L)
+    Every sine vanishes at tau = 0 and tau = L, so the drive equals `start` at t_control and `final` at
+    t_control_end whatever the coefficients are, and holding `final` afterwards is continuous. At t_control it jumps
+    from the constant spin to `start`; there is no continuity requirement there.
+    """
+    if params.control_start_omega is None and params.control_final_omega is None:
+        return params.turntable_angular_velocity + 0.0 * time
+    if params.control_start_omega is None or params.control_final_omega is None:
+        raise ValueError("control_start_omega and control_final_omega must be given together")
+    tau = time - params.t_control
+    start, final = params.control_start_omega, params.control_final_omega
+    length = params.t_control_end - params.t_control
+    affine = start + (final - start) * tau / length
+    controlled = affine + fourier_helper(tau, params.control_coefficients, length)
+    after_control = jnp.where(time <= params.t_control_end, controlled, final)
+    return jnp.where(time < params.t_control, params.turntable_angular_velocity, after_control)
 
 
 def turntable_angular_velocity_history(params, times):
@@ -147,7 +171,13 @@ def get_ball_contact_velocity(state, params):
 # ---------------------------------------------------------------------------
 
 def friction(normal_force, relative_velocity, params):
-    relative_speed = jnp.linalg.norm(relative_velocity)
+    # jnp.linalg.norm has a NaN gradient at exactly zero, and a ball whose contact point matches the platter's
+    # (e.g. a start spin that happens to be the no-slip one) sits at exactly zero relative velocity. The inner
+    # where keeps sqrt away from 0, so the gradient there is 0 rather than NaN.
+    # The forward value is the ordinary norm. The true gradient of the static branch is not 0 at rest; 0 is a
+    # finite stand-in so the optimiser can start from a state at rest.
+    speed_squared = jnp.sum(relative_velocity**2)
+    relative_speed = jnp.where(speed_squared > 0, jnp.sqrt(jnp.where(speed_squared > 0, speed_squared, 1.0)), 0.0)
     relative_velocity_hat = jax.lax.cond(
         relative_speed == 0, lambda: jnp.array([0.0,0.0,0.0]), lambda: relative_velocity / relative_speed
     )
@@ -265,41 +295,85 @@ def theta_position(state):
     x, y = state.ball_position[..., 0], state.ball_position[..., 1]
     return jnp.arctan2(x, -y) - jnp.pi/2
 
+def contact_velocity_mismatch(state_trajectory, times, params):
+    """Squared difference between the ball's and the turntable's velocity at the contact point, at t_control_end.
+
+    The trajectory has one row per step, for times[1:], so the row is the sample nearest t_control_end (the last row
+    if t_control_end lies beyond the run). The turntable velocity is the rigid rotation extended to the ball's
+    position, even if the ball has left the platter; the friction law instead switches it to zero there.
+    """
+    row_times = times[1:]
+    end_row = jnp.argmin(jnp.abs(row_times - params.t_control_end))  # an integer index: no gradient through it
+    end_state = jax.tree.map(lambda leaf: leaf[end_row], state_trajectory)
+    relative_velocity = (
+        get_turntable_velocity_under_ball(end_state, row_times[end_row], params)
+        - get_ball_contact_velocity(end_state, params)
+    )
+    return jnp.sum(relative_velocity**2)
+
 def control_loss(initial_state, params, times, controlled_position, scorable_time_mask):
     state_trajectory = run_sphere_simulation(initial_state, params, times)
     ball_position_trajectory = state_trajectory.ball_position
     ball_velocity_trajectory = state_trajectory.ball_velocity
-    velocity_weight = 10.0
+    velocity_weight = 0.0
+    contact_match_weight = 1.0 # weight of the contact-point velocity mismatch at t_control_end
     num_samples = scorable_time_mask.shape[0]
-    additional_weights = ((jnp.arange(1, num_samples + 1) / num_samples)**8)[:, None] # linear ramp, 1/N ... 1
+    additional_weights = ((jnp.arange(1, num_samples + 1) / num_samples)**1.0)[:, None] # linear ramp, 1/N ... 1
     ball_theta_trajectory = theta_position(state_trajectory)
-    return jnp.sum(scorable_time_mask[:, None] * additional_weights * (((ball_position_trajectory - controlled_position))**2 + velocity_weight*(ball_velocity_trajectory)**2))
+    # The target is a straight line from the initial position at time 0 to controlled_position at t_control_end, and
+    # stays there afterwards. One row per simulated step (times[1:]), like the trajectory. The start comes from the
+    # initial state, a constant with respect to the controls, not from the trajectory, which would let the optimiser
+    # move the target.
+    fraction = jnp.clip(times[1:] / params.t_control_end, 0.0, 1.0)[:, None]
+    target_path = initial_state.ball_position + fraction * (controlled_position - initial_state.ball_position)
+    tracking_loss = jnp.sum(scorable_time_mask[:, None] * additional_weights * (((ball_position_trajectory - target_path))**2 + velocity_weight*(ball_velocity_trajectory)**2))
+    return tracking_loss + contact_match_weight * contact_velocity_mismatch(state_trajectory, times, params)
     #return jnp.sum(scorable_time_mask * additional_weights * (((ball_theta_trajectory - 0.0))**2))
 
 def control_loss_with_explicit_fourier_params(initial_state, control_coefficients, params, times, controlled_position, scorable_time_mask):
     params = dataclasses.replace(params, control_coefficients=control_coefficients)
     return control_loss(initial_state, params, times, controlled_position, scorable_time_mask)
 
+def control_loss_with_explicit_control_params(initial_state, control_parameters, params, times, controlled_position, scorable_time_mask):
+    """The loss as a function of everything the optimiser fits: control_parameters = (coefficients, start, final)."""
+    control_coefficients, control_start_omega, control_final_omega = control_parameters
+    params = dataclasses.replace(
+        params, control_coefficients=control_coefficients, control_start_omega=control_start_omega,
+        control_final_omega=control_final_omega,
+    )
+    return control_loss(initial_state, params, times, controlled_position, scorable_time_mask)
+
 @functools.partial(jax.jit, static_argnames="num_iterations")
 def optimize_fourier_amplitudes(initial_state, params, times, controlled_position, num_iterations=100):
-    """Uses same params, but tweaks fourier coefficients to try to move ball to controlled_position. Optimizes using Optax.
+    """Tweaks the sine coefficients and the start and final spins to move the ball to controlled_position, with Adam.
 
-    Starts from `params.control_coefficients`. Returns (coefficients, losses), where losses[i] is the loss at the
-    coefficients that iteration i started from, so losses[0] is the loss before any update.
+    Starts from `params.control_coefficients`, `params.control_start_omega` and `params.control_final_omega` (the
+    spins must be set: there is no control drive to fit otherwise). Returns
+    (coefficients, start_omega, final_omega, losses), where losses[i] is the loss at the parameters that iteration i
+    started from, so losses[0] is the loss before any update.
+
+    Adam moves every parameter by roughly the learning rate per step, so the two spins and the coefficients share one
+    step size here even though their effects on the ball differ a lot.
     """
-    learning_rate =  optax.cosine_decay_schedule(init_value=0.002, decay_steps=num_iterations, alpha=0.0002)
+    learning_rate = 0.002 # optax.cosine_decay_schedule(init_value=0.0005, decay_steps=num_iterations, alpha=0.0002)
     optimizer = optax.adam(learning_rate=learning_rate)
-    initial_control_coefficients = jnp.asarray(params.control_coefficients) # the viewer hands over plain lists
+    # the viewer hands over plain lists and floats; a pytree of arrays is what Adam updates
+    initial_parameters = (
+        jnp.asarray(params.control_coefficients),
+        jnp.asarray(params.control_start_omega, dtype=float),
+        jnp.asarray(params.control_final_omega, dtype=float),
+    )
     controlled_position = jnp.asarray(controlled_position)
-    init_opt_state = optimizer.init(initial_control_coefficients)
+    init_opt_state = optimizer.init(initial_parameters)
     # run_sphere_simulation returns one state per step, i.e. for times[1:], so the mask must match that length.
+    # Everything after t_control scores, including the times after t_control_end, where the spin is held at final.
     scorable_time_mask = jnp.greater_equal(times[1:], params.t_control)
     def optimization_step(carry, _):
-        control_coefficients, opt_state =  carry
-        value, grad = jax.value_and_grad(lambda cc: control_loss_with_explicit_fourier_params(initial_state, cc, params, times, controlled_position, scorable_time_mask))(control_coefficients)
-        updates, new_opt_state = optimizer.update(grad, opt_state, control_coefficients)
-        new_control_coefficients = optax.apply_updates(control_coefficients, updates)
-        return (new_control_coefficients, new_opt_state), value
-    final_carry, losses = jax.lax.scan(optimization_step, (initial_control_coefficients, init_opt_state), length=num_iterations)
-    result_control_coefficients = final_carry[0]
-    return result_control_coefficients, losses
+        control_parameters, opt_state = carry
+        value, grad = jax.value_and_grad(lambda cp: control_loss_with_explicit_control_params(initial_state, cp, params, times, controlled_position, scorable_time_mask))(control_parameters)
+        updates, new_opt_state = optimizer.update(grad, opt_state, control_parameters)
+        new_control_parameters = optax.apply_updates(control_parameters, updates)
+        return (new_control_parameters, new_opt_state), value
+    final_carry, losses = jax.lax.scan(optimization_step, (initial_parameters, init_opt_state), length=num_iterations)
+    result_coefficients, result_start_omega, result_final_omega = final_carry[0]
+    return result_coefficients, result_start_omega, result_final_omega, losses
