@@ -79,7 +79,7 @@ class TurntableParams:
     # Relative speed below which the static branch is used, and the exponent
     # shaping the ramp within it. Regularisation of an otherwise
     # discontinuous law, not measured properties of the surfaces.
-    speed_thresh: jax.Array = 0.01
+    speed_thresh: jax.Array = 0.2
     nonlinear_power: jax.Array = 1.0
 
     # The control drive, active from t_control to t_control_end; after that the spin stays at control_final_omega.
@@ -355,7 +355,7 @@ def optimize_fourier_amplitudes(initial_state, params, times, controlled_positio
     Adam moves every parameter by roughly the learning rate per step, so the two spins and the coefficients share one
     step size here even though their effects on the ball differ a lot.
     """
-    learning_rate = 0.002 # optax.cosine_decay_schedule(init_value=0.0005, decay_steps=num_iterations, alpha=0.0002)
+    learning_rate = 0.0000000008 # optax.cosine_decay_schedule(init_value=0.0005, decay_steps=num_iterations, alpha=0.0002)
     optimizer = optax.adam(learning_rate=learning_rate)
     # the viewer hands over plain lists and floats; a pytree of arrays is what Adam updates
     initial_parameters = (
