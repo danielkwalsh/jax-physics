@@ -13,8 +13,8 @@ import * as THREE from "three";
 import ballTextureUrl from "../textures/red_and_yellow_RD.png";
 import type { Stage } from "../scene";
 import { button, el, rangeField, scalarField, speedField, vectorField } from "../dom";
-import { SphereOnnxBackend, type SphereRunRequest } from "../backends/sphereOnnx";
-import { assertUnitQuaternion, normalizeQuaternion, quatNorm, slerp, toThreeOrder } from "../quaternion";
+import { SphereOnnxBackend, type SphereRunRequest, type SphereRun } from "../backends/sphereOnnx";
+import { assertUnitQuaternion, slerp, toThreeOrder } from "../quaternion";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -45,8 +45,7 @@ interface Geometry {
   turntablePosition: Vec3;
 }
 
-/** The small-turntable experiment. These are also the panel's default values, so the
- *  "Turntable preset" button restores them after the fields have been edited. */
+/** The small-turntable experiment; the tuned controls are revealed only by the preset. */
 const BALL_RADIUS = 0.02;
 
 /** Slider range of each sine-series coefficient (rad/s). The number of modes is the length of the preset's list. */
@@ -134,12 +133,11 @@ export class SphereView {
   // which reduces the drive to that constant exactly.
   private readonly controlStart = scalarField("start t_c (s)", TURNTABLE_PRESET.controlStart, 1, 0);
   private readonly controlEnd = scalarField("end t_end (s)", TURNTABLE_PRESET.controlEnd, 1, 0.001);
-  private readonly controlStartOmega = scalarField("start spin ω_start (rad/s)", TURNTABLE_PRESET.controlStartOmega, 0.1);
-  private readonly controlFinalOmega = scalarField("final spin ω_end (rad/s)", TURNTABLE_PRESET.controlFinalOmega, 0.1);
+  private readonly controlStartOmega = scalarField("start spin ω_start (rad/s)", TURNTABLE_PRESET.turntableSpin, 0.1);
+  private readonly controlFinalOmega = scalarField("final spin ω_end (rad/s)", TURNTABLE_PRESET.turntableSpin, 0.1);
   private readonly modes = Array.from({ length: MODE_COUNT }, (_, i) =>
-    rangeField(`mode ${i + 1}: b${i + 1} (rad/s)`, -MODE_LIMIT, MODE_LIMIT, 0.05, TURNTABLE_PRESET.modes[i], 3),
+    rangeField(`mode ${i + 1}: b${i + 1} (rad/s)`, -MODE_LIMIT, MODE_LIMIT, 0.05, 0, 3),
   );
-  private readonly modulation = el("fieldset", { class: "modulation" });
   // Display-only: the target the preset's coefficients were fitted against, drawn as a marker.
   private readonly targetPosition = vectorField("target position (m)", TURNTABLE_PRESET.targetPosition);
   private readonly backend = new SphereOnnxBackend();
@@ -153,57 +151,82 @@ export class SphereView {
   private readonly omegaPlot = new OmegaPlot();
   private paths: Record<TraceName, Vec3[]> | null = null;
   private pathLines: Line2[] = [];
-  private readonly playButton = button("Start", () => this.togglePlay());
+  private readonly playButton = button("Play", () => this.togglePlay());
+  private readonly runButton = button("Run simulation", () => void this.attemptSimulate());
+  private readonly presetButton = button("Turntable preset", () => this.applyPreset());
+  private manualAttempts = 0;
+  private usingPreset = false;
+  private guidanceDismissed = false;
+  private lastManual: { request: SphereRunRequest; target: number[]; run: SphereRun } | null = null;
+  private readonly restoreButton = button("View my last attempt", () => this.restoreManualAttempt());
+  private readonly revealButton = button("Reveal the tuned parameters", () => this.applyPreset());
+  private readonly guidance = el("div", { class: "attempt-guidance", "aria-live": "polite" }, [
+    el("p", {}, ["Ready to compare? Reveal the tuned parameters, or keep experimenting."]),
+    el("div", { class: "buttons" }, [this.revealButton, button("Keep experimenting", () => {
+      this.guidanceDismissed = true;
+      this.guidance.hidden = true;
+    })]),
+  ]);
+  private readonly timeline = el("input", {
+    type: "range", min: "0", max: "1", step: "any", value: "0",
+    "aria-label": "Simulation time", title: "Drag to pause and explore the computed simulation at a selected time.",
+  });
+  readonly playbackPanel = el("section", { class: "playback-panel", "aria-label": "Simulation playback" });
+  private disposed = false;
 
   constructor(private readonly stage: Stage) {
     this.playButton.disabled = true;
 
+    this.timeline.disabled = true;
+    this.guidance.hidden = true;
+    this.restoreButton.hidden = true;
+    const section = (title: string, children: HTMLElement[], open = false) =>
+      el("details", { class: "parameter-section", ...(open ? { open: "" } : {}) }, [
+        el("summary", {}, [title]), ...children,
+      ]);
     this.panel.append(
       el("h2", {}, ["Ball on Turntable"]),
       el("p", { class: "hint" }, [
-        "This simulates a rolling ball with friction on a turntable with variable speed. Can you keep the ball from losing control? Better yet, can you get it to move to a desired position and stop?",
+        "Can you steer the ball to the target and keep it there? Change the controls, then run a simulation to try your idea.",
       ]),
-      this.position.row,
-      this.velocity.row,
-      this.quaternion.row,
-      this.omega.row,
-      this.turntableAngle.row,
-      this.duration.row,
-      this.dt.row,
-      this.ballRadius.row,
-      this.ballMass.row,
-      this.turntableRadius.row,
-      this.turntableThickness.row,
-      this.turntableSpin.row,
-      this.buildModulation(),
-      this.speed.row,
-      el("label", { class: "field toggle" }, [el("span", {}, ["show ball ω vector"]), this.omegaToggle]),
-      el("div", { class: "buttons" }, [
-        button("Run simulation", () => void this.attemptSimulate()),
-        this.playButton,
-        button("Reset", () => this.reset()),
-      ]),
-      el("div", { class: "buttons" }, [
-        button("Apply pose", () => this.applyPose()),
-        button("Normalise", () => this.normalise()),
-      ]),
-      el("div", { class: "buttons" }, [button("Turntable preset", () => this.applyPreset())]),
-      el("p", { class: "hint" }, [
-        "“Apply pose” just previews q₀ as a static orientation. It is not a simulation.",
-      ]),
-      this.timeLabel,
+      section("Initial Conditions", [this.position.row, this.velocity.row, this.quaternion.row,
+        this.omega.row, this.turntableAngle.row]),
+      section("Control Parameters", [this.turntableSpin.row, this.controlStart.row, this.controlEnd.row,
+        this.controlStartOmega.row, this.controlFinalOmega.row,
+        el("details", { class: "modes" }, [
+          el("summary", {}, [`${MODE_COUNT} Fourier sine coefficients bₖ`]),
+          ...this.modes.map((mode) => mode.row),
+          el("div", { class: "buttons" }, [button("Zero all modes", () => this.zeroModes())]),
+        ]), this.targetPosition.row], true),
+      section("Simulation Parameters", [this.duration.row, this.dt.row, this.ballRadius.row,
+        this.ballMass.row, this.turntableRadius.row, this.turntableThickness.row]),
+      el("div", { class: "buttons" }, [this.runButton, this.presetButton, this.restoreButton]),
+      this.guidance,
+      el("label", { class: "field toggle", title: "Show the ball’s angular velocity in the fixed lab frame." },
+        [el("span", {}, ["show ball ω vector"]), this.omegaToggle]),
       this.status,
       this.omegaPlot.element,
-      el("h3", {}, ["Conventions"]),
-      el("ul", { class: "conventions" }, [
-        el("li", {}, ["lab frame right-handed, +z up, +x right, +y into the screen"]),
-        el("li", {}, ["+z up is the physics convention; Three.js defaults to +y and is reconfigured"]),
-        el("li", {}, ["quaternion [w, x, y, z], unit norm, body → lab (active)"]),
-        el("li", {}, ["angular velocity in the lab frame, rad/s"]),
-        el("li", {}, ["“lab” is the fixed frame the scene is drawn in; the renderer calls it “world”"]),
-        el("li", {}, ["Three.js uses (x, y, z, w); conversion lives in src/quaternion.ts"]),
-      ]),
     );
+    this.playbackPanel.append(
+      el("div", { class: "buttons playback-actions" }, [this.playButton]),
+      el("div", { class: "playback-timeline" }, [this.timeLabel, this.timeline]),
+      this.speed.row,
+    );
+    this.timeline.addEventListener("input", () => {
+      if (!this.clock) return;
+      this.clock.pause();
+      this.clock.seek(Number(this.timeline.value));
+      this.showAt(this.clock.time);
+      this.updateTimeLabel();
+    });
+    this.addFieldHelp();
+    this.panel.addEventListener("input", (event) => {
+      if (event.target instanceof HTMLInputElement && event.target !== this.omegaToggle &&
+          !this.omegaPlot.element.contains(event.target)) {
+        this.usingPreset = false;
+        this.setStatus("Parameters changed. Run simulation to compute a new attempt.", "ok");
+      }
+    });
 
     // "input" bubbles up from the three number inputs inside the row.
     this.targetPosition.row.addEventListener("input", () => this.updateTargetMarker());
@@ -217,36 +240,42 @@ export class SphereView {
     this.applyPose();
   }
 
-  /** The opt-in block. Its inputs are inert while the checkbox is off (a disabled fieldset disables them all). */
-  private buildModulation(): HTMLElement {
-    this.modulation.append(
-      el("p", { class: "hint" }, [
-        "Before t_c the spin is the constant above. From t_c to t_end, with τ = t − t_c and L = t_end − t_c: " +
-          "spin = ω_start + (ω_end − ω_start) τ/L + Σ bₖ sin(kπτ/L). The sines vanish at both ends, so the spin " +
-          "starts at ω_start and reaches ω_end at t_end, then holds ω_end. The preset's spins and bₖ are a " +
-          "converged gradient-descent fit that steers the ball to the target marker. Computed by your JAX code.",
-      ]),
-      this.controlStart.row,
-      this.controlEnd.row,
-      this.controlStartOmega.row,
-      this.controlFinalOmega.row,
-      // Closed by default: twenty sliders is most of the panel's height, and the preset already
-      // carries a fitted set. Collapsed, not removed — every coefficient is still editable.
-      el("details", { class: "modes" }, [
-        el("summary", {}, [`${MODE_COUNT} sine coefficients bₖ`]),
-        ...this.modes.map((mode) => mode.row),
-        el("div", { class: "buttons" }, [button("Zero all modes", () => this.zeroModes())]),
-      ]),
-    );
-    return el("div", {}, [
-      this.modulation,
-      // Outside the fieldset: the marker is scenery for the fitted drive, not an input to it.
-      this.targetPosition.row,
-    ]);
+  private addFieldHelp(): void {
+    const hints: [HTMLElement, string][] = [
+      [this.position.row, "Initial ball centre [x, y, z] in metres in the fixed lab frame; z is up. For contact, z equals the ball radius."],
+      [this.velocity.row, "Initial ball centre velocity [x, y, z] in metres per second in the fixed lab frame."],
+      [this.quaternion.row, "Initial body-to-lab orientation as a unit quaternion [w, x, y, z]. Its squared components must sum to 1."],
+      [this.omega.row, "Initial ball spin about the fixed lab x, y and z axes, in radians per second."],
+      [this.turntableAngle.row, "Initial rotation of the turntable about the upward +z axis, in radians."],
+      [this.duration.row, "Total simulated time in seconds. Changing playback speed does not change this duration."],
+      [this.dt.row, "Integration time step in seconds. Smaller steps cost more computation; this is independent of playback speed."],
+      [this.ballRadius.row, "Sphere radius in metres, used for its inertia and contact torque. Set the initial centre height to match."],
+      [this.ballMass.row, "Sphere mass in kilograms, used for inertia and friction forces."],
+      [this.turntableRadius.row, "Disk radius in metres. Outside the disk, the model uses a stationary supporting surface."],
+      [this.turntableThickness.row, "Disk thickness in metres. The top stays at z = 0; thickness sets the displayed geometry."],
+      [this.turntableSpin.row, "Constant spin before control starts, in radians per second about +z. Also used for the constant-spin comparison."],
+      [this.controlStart.row, "Time in seconds when the controlled spin begins. The spin may jump from the constant value to the start spin."],
+      [this.controlEnd.row, "Time in seconds when control ends; must be later than the start. The final spin is held afterward."],
+      [this.controlStartOmega.row, "Spin at control start in radians per second. During control, a linear ramp connects this to the final spin, plus the sine coefficients."],
+      [this.controlFinalOmega.row, "Spin at control end in radians per second, held constant for the rest of the simulation."],
+      [this.targetPosition.row, "Goal for the ball centre [x, y, z] in metres, shown by the green marker. Moving it does not change the dynamics or retune the preset."],
+      [this.speed.row, "Playback rate: simulated seconds per real second. Changes viewing speed only, without rerunning the simulation."],
+      ...this.modes.map((mode, i): [HTMLElement, string] => [mode.row,
+        `Amplitude b${i + 1} in rad/s, multiplying sin(${i + 1}πτ/L), where τ is time since control start and L is the control interval. This contribution vanishes at both endpoints.`]),
+    ];
+    for (const [row, hint] of hints) {
+      row.title = hint;
+      row.querySelectorAll("input").forEach((input, i) => {
+        input.title = hint;
+        input.setAttribute("aria-label", `${row.querySelector("span")?.textContent ?? "Parameter"}${row.querySelectorAll("input").length > 1 ? `, component ${i + 1}` : ""}`);
+      });
+    }
   }
 
   /** All modes to zero, and the sliders back to their default range. */
   private zeroModes(): void {
+    this.usingPreset = false;
+    this.setStatus("Parameters changed. Run simulation to compute a new attempt.", "ok");
     this.modes.forEach((mode) => {
       mode.setLimits(-MODE_LIMIT, MODE_LIMIT);
       mode.write(0);
@@ -276,8 +305,12 @@ export class SphereView {
     };
   }
 
-  /** Fill every input from TURNTABLE_PRESET and preview them. Does not run a simulation. */
+  /** Load the tuned experiment into the form. Keep the last run visible until the next explicit run. */
   private applyPreset(): void {
+    this.usingPreset = true;
+    this.guidanceDismissed = true;
+    this.guidance.hidden = true;
+    this.restoreButton.hidden = !this.lastManual;
     const p = TURNTABLE_PRESET;
     this.position.write(p.position);
     this.velocity.write(p.velocity);
@@ -301,7 +334,7 @@ export class SphereView {
     });
     this.targetPosition.write(p.targetPosition);
     this.updateTargetMarker(); // programmatic writes do not fire "input"
-    this.applyPose(); // previews the new sizes, re-framing because the apparatus changed
+    this.setStatus("Tuned preset loaded, including its original starting conditions and target. Run simulation to try it.", "ok");
   }
 
   private build(): void {
@@ -434,19 +467,7 @@ export class SphereView {
       this.sphere.position.set(p[0], p[1], p[2]);
       // Physics [w,x,y,z] -> Three.js (x,y,z,w). Never reorder inline.
       this.sphere.quaternion.set(...toThreeOrder(q));
-      this.setStatus(`pose preview — not a simulation · |q| = ${quatNorm(q).toFixed(6)}`, "ok");
-    } catch (error) {
-      this.setStatus(error instanceof Error ? error.message : String(error), "error");
-    }
-  }
-
-  private normalise(): void {
-    const raw = this.quaternion.read() as QuatWXYZ;
-    try {
-      const unit = normalizeQuaternion(raw);
-      const inputs = this.quaternion.row.querySelectorAll("input");
-      unit.forEach((c, i) => ((inputs[i] as HTMLInputElement).value = c.toFixed(6)));
-      this.applyPose();
+      this.setStatus("Ready. Run simulation to try these parameters.", "ok");
     } catch (error) {
       this.setStatus(error instanceof Error ? error.message : String(error), "error");
     }
@@ -459,61 +480,120 @@ export class SphereView {
    *  or two, which is why the work happens in a worker and the button goes busy.
    */
   private async attemptSimulate(): Promise<void> {
+    if (this.runButton.disabled) return;
+    this.clock?.pause();
+    this.panel.querySelectorAll<HTMLElement>(".parameter-section").forEach((section) => { section.inert = true; });
+    this.runButton.disabled = true;
+    this.presetButton.disabled = true;
+    this.revealButton.disabled = true;
+    this.restoreButton.disabled = true;
+    this.timeline.disabled = true;
     this.setStatus("running the exported JAX graph in your browser…", "busy");
     this.playButton.disabled = true;
     try {
-      const run = await this.backend.simulate(this.readRequest());
+      const request = this.readRequest();
+      const target = this.targetPosition.read();
+      const run = await this.backend.simulate(request);
+      if (this.disposed) return;
 
-      this.omegaPlot.set(run.times, run.omega, run.omegaConstant);
-      this.setTrajectory({
-        times: run.times,
-        positions: run.positions,
-        orientations: run.orientations,
-        turntableAngles: run.turntableAngles,
-        angularVelocities: run.angularVelocities,
-      });
-      // PlaybackClock needs velocities for its own sampling; the sphere view
-      // reads orientation out of the trajectory itself, via showAt().
-      this.clock = new PlaybackClock({
-        times: run.times,
-        positions: run.positions,
-        velocities: run.velocities,
-        meta: {
-          dt: run.meta.dt,
-          duration: run.meta.duration,
-          integrator: run.meta.integrator,
-          dtype: run.meta.dtype,
-          includesInitialState: run.meta.includesInitialState,
-          source: run.meta.source,
-        },
-      });
-      this.clock.speed = this.speed.read();
-      // Draw at the sizes the model actually ran with, not the input fields.
-      this.setGeometry(
-        {
-          ballRadius: run.meta.ballRadius,
-          turntableRadius: run.meta.turntableRadius,
-          turntableThickness: run.meta.turntableThickness,
-          turntablePosition: run.meta.turntablePosition,
-        },
-        false,
-      );
-      this.paths = { fourier: run.positions, constant: run.positionsConstant };
-      this.build();
-      this.drawPaths();
-      this.playButton.disabled = false;
-      this.playButton.textContent = "Start";
-      this.showAt(run.times[0]);
-      this.updateTimeLabel();
-      this.setStatus(
-        `trajectory computed in-browser — ${run.times.length} samples, dt = ${run.meta.dt} s` +
-          `  ·  max |q| drift ${run.meta.maxQuaternionDrift.toExponential(1)}`,
-        "ok",
-      );
+      this.displayRun(run);
+      if (!this.usingPreset) {
+        this.lastManual = { request, target, run };
+        this.manualAttempts += 1;
+        this.guidance.hidden = this.guidanceDismissed || this.manualAttempts < 2;
+      }
     } catch (error) {
       // ContractError carries a specific message; anything else is a worker or WASM failure.
       this.setStatus(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      this.panel.querySelectorAll<HTMLElement>(".parameter-section").forEach((section) => { section.inert = false; });
+      this.runButton.disabled = false;
+      this.presetButton.disabled = false;
+      this.revealButton.disabled = false;
+      this.restoreButton.disabled = false;
+      this.playButton.disabled = !this.clock;
+      this.timeline.disabled = !this.clock;
+      this.updateTimeLabel();
     }
+  }
+
+  /** Restore the exact inputs and cached result, without computing another trajectory. */
+  private restoreManualAttempt(): void {
+    if (!this.lastManual) return;
+    const { request: p, target, run } = this.lastManual;
+    this.position.write(p.position0);
+    this.velocity.write(p.velocity0);
+    this.quaternion.write(p.orientation0);
+    this.omega.write(p.angularVelocity0);
+    this.turntableAngle.write(p.turntableAngle0);
+    this.duration.write(p.duration);
+    this.dt.write(p.dt);
+    this.ballRadius.write(p.ballRadius);
+    this.ballMass.write(p.ballMass);
+    this.turntableRadius.write(p.turntableRadius);
+    this.turntableThickness.write(p.turntableThickness);
+    this.turntableSpin.write(p.turntableSpin);
+    this.controlStart.write(p.controlStart);
+    this.controlEnd.write(p.controlEnd);
+    this.controlStartOmega.write(p.controlStartOmega);
+    this.controlFinalOmega.write(p.controlFinalOmega);
+    this.modes.forEach((mode, i) => mode.write(p.modes[i]));
+    this.targetPosition.write(target);
+    this.usingPreset = false;
+    this.displayRun(run);
+    this.setStatus("Your last manual attempt is restored. Play or scrub to compare, or keep experimenting.", "ok");
+  }
+
+  private displayRun(run: SphereRun): void {
+  this.omegaPlot.set(run.times, run.omega, run.omegaConstant);
+  this.setTrajectory({
+    times: run.times,
+    positions: run.positions,
+    orientations: run.orientations,
+    turntableAngles: run.turntableAngles,
+    angularVelocities: run.angularVelocities,
+  });
+  // PlaybackClock needs velocities for its own sampling; the sphere view
+  // reads orientation out of the trajectory itself, via showAt().
+  this.clock = new PlaybackClock({
+    times: run.times,
+    positions: run.positions,
+    velocities: run.velocities,
+    meta: {
+      dt: run.meta.dt,
+      duration: run.meta.duration,
+      integrator: run.meta.integrator,
+      dtype: run.meta.dtype,
+      includesInitialState: run.meta.includesInitialState,
+      source: run.meta.source,
+    },
+  });
+  this.clock.speed = this.speed.read();
+  // Draw at the sizes the model actually ran with, not the input fields.
+  this.setGeometry(
+    {
+      ballRadius: run.meta.ballRadius,
+      turntableRadius: run.meta.turntableRadius,
+      turntableThickness: run.meta.turntableThickness,
+      turntablePosition: run.meta.turntablePosition,
+    },
+    false,
+  );
+  this.paths = { fourier: run.positions, constant: run.positionsConstant };
+  this.build();
+  this.drawPaths();
+  this.playButton.disabled = false;
+  this.playButton.textContent = "Play";
+  this.timeline.min = String(this.clock.start);
+  this.timeline.max = String(this.clock.end);
+  this.showAt(run.times[0]);
+  this.updateTimeLabel();
+  this.setStatus(
+    `trajectory computed in-browser — ${run.times.length} samples, dt = ${run.meta.dt} s` +
+      `  ·  max |q| drift ${run.meta.maxQuaternionDrift.toExponential(1)}`,
+    "ok",
+  );
+    this.timeline.disabled = false;
   }
 
   /** Accept a real trajectory once the student produces one. Unused today. */
@@ -564,30 +644,23 @@ export class SphereView {
   private togglePlay(): void {
     if (!this.clock) return;
     this.clock.toggle();
-    this.playButton.textContent = this.clock.playing ? "Pause" : "Resume";
-  }
-
-  private reset(): void {
-    this.clock?.reset();
-    this.playButton.textContent = "Start";
-    if (this.clock) this.showAt(this.clock.time);
+    this.showAt(this.clock.time);
     this.updateTimeLabel();
   }
 
   /** Advances playback only; it never touches the integrator. */
   onFrame(wallClockDelta: number): void {
     if (!this.clock) return;
-    const wasPlaying = this.clock.playing;
     this.clock.advance(wallClockDelta);
-    if (wasPlaying && !this.clock.playing) {
-      this.playButton.textContent = "Start";
-    }
     this.showAt(this.clock.time);
     this.updateTimeLabel();
   }
 
   private updateTimeLabel(): void {
     if (!this.clock) return;
+    this.playButton.textContent = this.clock.playing ? "Pause" : this.clock.finished ? "Replay" : "Play";
+    this.timeline.value = String(this.clock.time);
+    this.timeline.setAttribute("aria-valuetext", `${this.clock.time.toFixed(3)} seconds`);
     this.timeLabel.textContent = `t = ${this.clock.time.toFixed(3)} s / ${this.clock.end.toFixed(2)} s`;
   }
 
@@ -624,6 +697,9 @@ export class SphereView {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.clock?.pause();
+    this.playbackPanel.remove();
     this.stage.clearContent();
   }
 }

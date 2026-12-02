@@ -215,3 +215,28 @@ fieldset.modulation:disabled { opacity: 0.4; }
 .omega-choice { display: flex; align-items: center; gap: 0.3rem; font-size: 0.8rem; color: var(--text); cursor: pointer; }
 .omega-choice input:disabled { cursor: default; }
 .omega-choice:has(input:disabled) { color: var(--muted); cursor: default; }
+
+/* Playback remains beside the scene even when the parameter drawer is closed. */
+#viewer { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#viewer > #stage { flex: 1; min-height: 0; overflow: hidden; }
+.playback-panel {
+  display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+  padding: 0.6rem 1rem; border-top: 1px solid var(--line); background: var(--panel);
+}
+.playback-actions { margin: 0; }
+.playback-actions button { min-width: 5rem; }
+.playback-timeline { flex: 1 1 180px; min-width: 0; }
+.playback-timeline input { width: 100%; accent-color: var(--accent); }
+.playback-timeline .time { margin: 0; }
+.playback-panel .speed-field { flex: 0 1 190px; margin: 0; }
+.parameter-section { border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
+.parameter-section > summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.parameter-section[open] > summary { margin-bottom: 0.6rem; }
+@media (max-width: 600px) {
+  .playback-panel { gap: 0.5rem; padding: 0.5rem 0.75rem; }
+  .playback-panel .speed-field { flex: 1 1 100%; }
+}
+
+.attempt-guidance { border: 1px solid var(--accent); border-radius: 6px; padding: 0.6rem; margin: 0.6rem 0; }
+.attempt-guidance p { margin: 0; font-size: 0.82rem; }
+.attempt-guidance .buttons { margin-bottom: 0; }

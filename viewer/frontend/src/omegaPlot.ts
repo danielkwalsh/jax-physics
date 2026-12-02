@@ -82,6 +82,8 @@ export class OmegaPlot {
       return input;
     };
     this.radios = { fourier: radio("fourier"), constant: radio("constant") };
+    this.bothBox.checked = true;
+    this.bothBox.title = "Show both the controlled and constant-spin comparison curves and paths.";
     this.bothBox.addEventListener("change", () => {
       this.refresh();
       this.onVisibilityChange?.();

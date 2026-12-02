@@ -11,6 +11,7 @@ import { SphereView } from "./views/sphere";
 interface View {
   readonly id: string;
   readonly panel: HTMLElement;
+  readonly playbackPanel?: HTMLElement;
   onFrame(wallClockDelta: number): void;
   dispose(): void;
 }
@@ -31,6 +32,7 @@ function show(id: string): void {
   panel.replaceChildren();
   active = id === "sphere" ? new SphereView(stage) : new OscillatorView(stage);
   panel.append(active.panel);
+  document.getElementById("playback")!.replaceChildren(...(active.playbackPanel ? [active.playbackPanel] : []));
   for (const b of nav.querySelectorAll("button")) {
     b.classList.toggle("active", b.dataset.view === id);
   }

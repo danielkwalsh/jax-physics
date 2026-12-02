@@ -123,6 +123,28 @@ describe("PlaybackClock", () => {
     expect(clock.sample().index).toBe(0);
   });
 
+  it("supports paused scrubbing backward and to either endpoint without changing the run", () => {
+    const trajectory = fixture();
+    const snapshot = JSON.stringify(trajectory);
+    const clock = new PlaybackClock(trajectory);
+    clock.play();
+    clock.advance(0.8);
+    clock.pause();
+    clock.seek(0.25);
+    clock.advance(1);
+    expect(clock.time).toBe(0.25);
+    expect(clock.playing).toBe(false);
+    clock.seek(-10);
+    expect(clock.time).toBe(clock.start);
+    clock.seek(10);
+    expect(clock.time).toBe(clock.end);
+    clock.seek(0.4);
+    clock.play();
+    clock.advance(0.1);
+    expect(clock.time).toBeCloseTo(0.5);
+    expect(JSON.stringify(trajectory)).toBe(snapshot);
+  });
+
   it("returns stored values exactly when landing on a sample", () => {
     const clock = new PlaybackClock(fixture());
     clock.seek(0.03);
