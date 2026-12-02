@@ -159,9 +159,9 @@ export class SphereView {
     this.playButton.disabled = true;
 
     this.panel.append(
-      el("h2", {}, ["Rigid sphere"]),
+      el("h2", {}, ["Ball on Turntable"]),
       el("p", { class: "hint" }, [
-        "Motion is computed by your JAX code in src/jax_physics/sphere_on_turntable.py.",
+        "This simulates a rolling ball with friction on a turntable with variable speed. Can you keep the ball from losing control? Better yet, can you get it to move to a desired position and stop?",
       ]),
       this.position.row,
       this.velocity.row,
@@ -230,8 +230,13 @@ export class SphereView {
       this.controlEnd.row,
       this.controlStartOmega.row,
       this.controlFinalOmega.row,
-      ...this.modes.map((mode) => mode.row),
-      el("div", { class: "buttons" }, [button("Zero all modes", () => this.zeroModes())]),
+      // Closed by default: twenty sliders is most of the panel's height, and the preset already
+      // carries a fitted set. Collapsed, not removed — every coefficient is still editable.
+      el("details", { class: "modes" }, [
+        el("summary", {}, [`${MODE_COUNT} sine coefficients bₖ`]),
+        ...this.modes.map((mode) => mode.row),
+        el("div", { class: "buttons" }, [button("Zero all modes", () => this.zeroModes())]),
+      ]),
     );
     return el("div", {}, [
       this.modulation,

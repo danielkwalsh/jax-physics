@@ -8,6 +8,10 @@
   </head>
   <body>
     <header>
+      <!-- Narrow screens only; CSS hides it once the panel fits beside the stage. -->
+      <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show controls">
+        Controls
+      </button>
       <h1>jax-physics viewer</h1>
       <nav id="views">
         <button data-view="sphere" class="active">Rigid sphere</button>
@@ -16,6 +20,8 @@
     </header>
     <main>
       <aside id="panel"></aside>
+      <!-- Catches taps outside the open drawer. Inert and invisible at wide widths. -->
+      <div id="scrim" hidden></div>
       <section id="stage"><canvas id="canvas"></canvas><div id="overlay"></div></section>
     </main>
     <script type="module" src="/src/main.ts"></script>

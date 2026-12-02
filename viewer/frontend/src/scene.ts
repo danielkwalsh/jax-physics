@@ -92,6 +92,9 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     if (!parent) return;
     const { clientWidth: w, clientHeight: h } = parent;
     if (w === 0 || h === 0) return;
+    // Re-read here, not just at construction: devicePixelRatio changes when the window moves
+    // between displays of different density, and a stale ratio renders soft or at 4x the cost.
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
