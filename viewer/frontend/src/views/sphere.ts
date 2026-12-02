@@ -322,7 +322,6 @@ export class SphereView {
       [steelMaterial(false), steelMaterial(true), steelMaterial(true)],
     );
     disk.rotation.x = Math.PI / 2;
-    disk.visible = false; // THROWAWAY: platter hidden to see the ball and paths unobstructed
     this.turntable = new THREE.Group();
     this.turntable.add(disk);
     this.turntable.position.set(...turntablePosition);
