@@ -1,6 +1,11 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // Emit relative asset links so the built viewer works wherever it is mounted: at a site root, or
+  // under a prefix like /viewer/. An absolute base would hardcode one deployment's path into the
+  // HTML. Safe here because the tabs are in-page state, not routes, so the document is only ever
+  // served from its own directory.
+  base: "./",
   server: {
     port: 5173,
     // Lets the ONNX backend work without cross-origin isolation headers;

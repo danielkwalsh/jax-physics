@@ -18,8 +18,10 @@ import ortMjsUrl from "onnxruntime-web/ort-wasm-simd-threaded.mjs?url";
 import { alignTimes, assertTrajectory, buildTimes, toVec3Array, validateVec3 } from "../contract";
 import { ContractError, type OscillatorRequest, type Trajectory, type TrajectorySource } from "../types";
 
-const MODEL_URL = "/models/oscillator.onnx";
-const META_URL = "/models/oscillator.json";
+// Relative, and resolved against document.baseURI at use. A leading slash would mean the top of
+// the domain, which breaks the moment the viewer is mounted somewhere other than the site root.
+const MODEL_URL = "models/oscillator.onnx";
+const META_URL = "models/oscillator.json";
 
 interface ModelMeta {
   source: string;
@@ -43,7 +45,7 @@ export class OnnxBackend implements TrajectorySource {
   private meta: Promise<ModelMeta> | null = null;
 
   private getMeta(): Promise<ModelMeta> {
-    this.meta ??= fetch(META_URL).then((r) => {
+    this.meta ??= fetch(new URL(META_URL, document.baseURI)).then((r) => {
       if (!r.ok) throw new ContractError(`model metadata missing (${r.status}). Run viewer/export_model.py`);
       return r.json() as Promise<ModelMeta>;
     });
@@ -51,7 +53,7 @@ export class OnnxBackend implements TrajectorySource {
   }
 
   private getSession(): Promise<ort.InferenceSession> {
-    this.session ??= ort.InferenceSession.create(MODEL_URL, {
+    this.session ??= ort.InferenceSession.create(new URL(MODEL_URL, document.baseURI).toString(), {
       executionProviders: ["wasm"],
       // 3 = error. The graph optimiser otherwise logs harmless warnings about
       // unused initialisers left behind by the jax2onnx scan lowering.
