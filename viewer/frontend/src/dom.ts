@@ -107,7 +107,10 @@ export function rangeField(
 } {
   const slider = el("input", { type: "range", min: String(min), max: String(max), step: String(step), value: String(value) });
   const readout = el("span", { class: "range-readout" });
-  let exact: number | null = null;
+  // Seeded with the caller's value, not null: a range input snaps to `step`, so reading the DOM would
+  // quantise an optimiser-fitted default the moment the page loaded. Dragging the slider clears it,
+  // because then the DOM really is the source of truth.
+  let exact: number | null = value;
   const read = () => exact ?? Number(slider.value);
   const sync = () => {
     readout.textContent = read().toFixed(decimals);

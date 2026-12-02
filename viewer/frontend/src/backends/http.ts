@@ -9,7 +9,11 @@
 import { assertTrajectory } from "../contract";
 import { ContractError, type OscillatorRequest, type Trajectory, type TrajectorySource } from "../types";
 
-const BASE = import.meta.env?.VITE_BACKEND_URL ?? "http://127.0.0.1:8000";
+// Empty by default so requests are same-origin and the dev server proxies /api to the backend
+// (see vite.config.ts). That keeps the backend's port in one place and avoids CORS entirely.
+// VITE_BACKEND_URL overrides it for a backend somewhere else.
+const BASE = import.meta.env?.VITE_BACKEND_URL ?? "";
+const START_HINT = "uv run --group viewer uvicorn viewer.backend.server:app --port 8002";
 
 export class HttpBackend implements TrajectorySource {
   readonly id = "python-jax";
@@ -20,9 +24,9 @@ export class HttpBackend implements TrajectorySource {
       const response = await fetch(`${BASE}/api/health`);
       if (!response.ok) throw new Error(String(response.status));
       const body = await response.json();
-      return `live JAX via ${BASE} · ${body.simulation}`;
+      return `live JAX via ${BASE || "the dev-server proxy"} · ${body.simulation}`;
     } catch {
-      return `offline — start it with: uv run --group viewer uvicorn viewer.backend.server:app --port 8000`;
+      return `offline — start it with: ${START_HINT}`;
     }
   }
 
@@ -36,8 +40,8 @@ export class HttpBackend implements TrajectorySource {
       });
     } catch (error) {
       throw new ContractError(
-        `cannot reach the Python backend at ${BASE}. Start it with: ` +
-          `uv run --group viewer uvicorn viewer.backend.server:app --port 8000  (${error})`,
+        `cannot reach the Python backend at ${BASE || "the dev-server proxy"}. ` +
+          `Start it with: ${START_HINT}  (${error})`,
       );
     }
 

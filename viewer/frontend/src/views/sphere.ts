@@ -1,8 +1,9 @@
 /** Rigid-sphere view.
  *
- *  All motion comes from src/jax_physics/sphere_on_turntable.py via the Python
- *  backend. Nothing here synthesises rotation: with no trajectory loaded the
- *  view shows a static POSE PREVIEW, labelled as such.
+ *  All motion comes from src/jax_physics/sphere_on_turntable.py, compiled to ONNX by
+ *  viewer/export_model.py and run in the browser. No server is involved. Nothing here
+ *  synthesises rotation: with no trajectory loaded the view shows a static POSE PREVIEW,
+ *  labelled as such.
  *
  *  Playback is separate from simulation, as on the oscillator tab. The frame
  *  loop only reads a trajectory that JAX already produced.
@@ -11,14 +12,15 @@
 import * as THREE from "three";
 import ballTextureUrl from "../textures/red_and_yellow_RD.png";
 import type { Stage } from "../scene";
-import { button, detailText, el, rangeField, scalarField, speedField, vectorField } from "../dom";
+import { button, el, rangeField, scalarField, speedField, vectorField } from "../dom";
+import { SphereOnnxBackend, type SphereRunRequest } from "../backends/sphereOnnx";
 import { assertUnitQuaternion, normalizeQuaternion, quatNorm, slerp, toThreeOrder } from "../quaternion";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { OmegaPlot, TRACES, type TraceName } from "../omegaPlot";
 import { lowerBound, PlaybackClock } from "../playback";
-import type { QuatWXYZ, Trajectory, Vec3 } from "../types";
+import type { QuatWXYZ, Vec3 } from "../types";
 
 /** The trajectory shape the student will eventually produce in JAX.
  *  Mirrors viewer/backend/sphere.py::SphereTrajectory. */
@@ -52,33 +54,36 @@ const MODE_LIMIT = 3;
 
 const TURNTABLE_PRESET = {
   // Resting on the table top (z = 0): the centre sits one radius above it.
-  position: [0.2, 0, BALL_RADIUS],
+  position: [0.25, 0, BALL_RADIUS],
   velocity: [0, 0, 0],
   quaternion: [1, 0, 0, 0],
   omega: [100, 0, 0],
   turntableAngle: 0,
-  duration: 10,
+  duration: 15,
   dt: 0.001,
   ballRadius: BALL_RADIUS,
   ballMass: 0.024,
   turntableRadius: 0.32,
   turntableThickness: 0.01,
   turntableSpin: 9,
-  // The control drive runs from t_c = 0 to t_end = 8 s: an affine ramp from the start spin to the final spin, plus
-  // the sine series over the same span. The spin then holds the final value for the last 2 s of the run. The coefficients are what an optimiser run produced for the
-  // previous drive, kept to the three decimals the sliders display; they are a starting point, not an optimum.
-  modulate: true,
-  controlStart: 0,
+  // The spin holds the constant above until t_c = 1 s. From there to t_end = 8 s it is an affine ramp from the
+  // start spin to the final spin plus the sine series over the same span, then holds the final spin for the
+  // remaining 7 s. Unlike the earlier placeholder values, these are a converged optimiser run carried at full
+  // precision: the sliders quantise to 0.05 for display, so editing one discards the fit for that mode.
+  controlStart: 1,
   controlEnd: 8,
-  controlStartOmega: 10,
-  controlFinalOmega: 9,
+  controlStartOmega: 7.002831147765753,
+  controlFinalOmega: 13.320634996649451,
   modes: [
-    -0.515, 0.108, 0.766, 0.574, 0.48, 0.458, 0.356, 0.279, 0.109, 0.038,
-    -0.031, -0.153, -0.22, -0.325, -0.316, -0.353, -0.47, -0.378, -0.223, -0.427,
+    0.4267861779814707, 0.6466074364984237, 0.47081560249513454, 0.4314232098285047,
+    0.3796674586216577, 0.33237904805967344, 0.2825093580494175, 0.23877076710150996,
+    0.18064025608417317, 0.14894305919815204, 0.08142049838537531, 0.06610400355953058,
+    -0.010585795538210575, -0.0069077817631343595, -0.09155864928987241, -0.06622137054941767,
+    -0.155936075253201, -0.10360799154448393, -0.18962595731145704, -0.08537853535764264,
   ],
-  // Where the optimiser tries to steer the ball: back to where it started, resting on the table.
-  targetPosition: [0.2, 0, BALL_RADIUS],
-  optimiserIterations: 1000,
+  // Where the fit steers the ball: inward from the 0.25 start, which is the motion the coefficients
+  // above were found for. Drawn as a marker; nothing reads it back.
+  targetPosition: [0.15, 0, BALL_RADIUS],
 };
 
 /** Sine-series modes offered for the turntable spin. */
@@ -123,9 +128,10 @@ export class SphereView {
   private readonly turntableRadius = scalarField("turntable radius (m)", TURNTABLE_PRESET.turntableRadius, 0.1, 0.01);
   private readonly turntableThickness = scalarField("turntable thickness (m)", TURNTABLE_PRESET.turntableThickness, 0.01, 0.001);
   private readonly turntableSpin = scalarField("turntable ω (rad/s, +z)", TURNTABLE_PRESET.turntableSpin, 0.1);
-  // Optional control of the spin from t_c: an affine ramp plus a sine series. Off means the request omits it entirely,
-  // so the backend runs the plain constant-spin model rather than a series whose coefficients happen to be zero.
-  private readonly modulationToggle = el("input", { type: "checkbox" });
+  // Control of the spin from t_c: an affine ramp plus a sine series. Always sent. An earlier toggle omitted these
+  // fields entirely, which made `control_start_omega` None — a different pytree structure and so a different traced
+  // graph, which ONNX cannot express as one artifact. A constant spin is now ω_start = ω_end with zero coefficients,
+  // which reduces the drive to that constant exactly.
   private readonly controlStart = scalarField("start t_c (s)", TURNTABLE_PRESET.controlStart, 1, 0);
   private readonly controlEnd = scalarField("end t_end (s)", TURNTABLE_PRESET.controlEnd, 1, 0.001);
   private readonly controlStartOmega = scalarField("start spin ω_start (rad/s)", TURNTABLE_PRESET.controlStartOmega, 0.1);
@@ -134,10 +140,9 @@ export class SphereView {
     rangeField(`mode ${i + 1}: b${i + 1} (rad/s)`, -MODE_LIMIT, MODE_LIMIT, 0.05, TURNTABLE_PRESET.modes[i], 3),
   );
   private readonly modulation = el("fieldset", { class: "modulation" });
-  // The optimiser tunes the mode coefficients to steer the ball to a target; it only fills the sliders.
-  private readonly targetPosition = vectorField("optimiser target position (m)", TURNTABLE_PRESET.targetPosition);
-  private readonly iterations = scalarField("optimiser iterations", TURNTABLE_PRESET.optimiserIterations, 10, 1);
-  private optimiseButton: HTMLButtonElement | null = null;
+  // Display-only: the target the preset's coefficients were fitted against, drawn as a marker.
+  private readonly targetPosition = vectorField("target position (m)", TURNTABLE_PRESET.targetPosition);
+  private readonly backend = new SphereOnnxBackend();
   private readonly turntableAngle = scalarField("initial turntable angle (rad)", TURNTABLE_PRESET.turntableAngle, 0.1);
   private geometry: Geometry = { ...DEFAULT_GEOMETRY };
   private readonly speed = speedField((speed) => {
@@ -152,7 +157,6 @@ export class SphereView {
 
   constructor(private readonly stage: Stage) {
     this.playButton.disabled = true;
-    this.modulationToggle.checked = TURNTABLE_PRESET.modulate; // before buildModulation reads it to enable the fieldset
 
     this.panel.append(
       el("h2", {}, ["Rigid sphere"]),
@@ -219,8 +223,8 @@ export class SphereView {
       el("p", { class: "hint" }, [
         "Before t_c the spin is the constant above. From t_c to t_end, with τ = t − t_c and L = t_end − t_c: " +
           "spin = ω_start + (ω_end − ω_start) τ/L + Σ bₖ sin(kπτ/L). The sines vanish at both ends, so the spin " +
-          "starts at ω_start and reaches ω_end at t_end, then holds ω_end. The optimiser fits both spins and the " +
-          "bₖ; t_c and t_end are fixed. Computed by your JAX code.",
+          "starts at ω_start and reaches ω_end at t_end, then holds ω_end. The preset's spins and bₖ are a " +
+          "converged gradient-descent fit that steers the ball to the target marker. Computed by your JAX code.",
       ]),
       this.controlStart.row,
       this.controlEnd.row,
@@ -229,19 +233,10 @@ export class SphereView {
       ...this.modes.map((mode) => mode.row),
       el("div", { class: "buttons" }, [button("Zero all modes", () => this.zeroModes())]),
     );
-    const sync = () => {
-      this.modulation.disabled = !this.modulationToggle.checked;
-    };
-    this.modulationToggle.addEventListener("change", sync);
-    sync();
-    this.optimiseButton = button("Optimise coefficients", () => void this.attemptOptimise());
     return el("div", {}, [
-      el("label", { class: "field toggle" }, [el("span", {}, ["modulate turntable spin"]), this.modulationToggle]),
       this.modulation,
-      // Outside the fieldset on purpose: optimising switches modulation on, so it works from the off state.
+      // Outside the fieldset: the marker is scenery for the fitted drive, not an input to it.
       this.targetPosition.row,
-      this.iterations.row,
-      el("div", { class: "buttons" }, [this.optimiseButton]),
     ]);
   }
 
@@ -253,101 +248,26 @@ export class SphereView {
     });
   }
 
-  /** The fields every backend request carries: the initial state and the fixed model parameters. */
-  private baseRequest(): Record<string, unknown> {
+  /** The panel, as one typed request. Plain numbers; the backend owns all validation. */
+  private readRequest(): SphereRunRequest {
     return {
-      position0: this.position.read(),
-      velocity0: this.velocity.read(),
-      orientation0: this.quaternion.read(),
-      angular_velocity0: this.omega.read(),
-      turntable_angle0: this.turntableAngle.read(),
+      position0: this.position.read() as Vec3,
+      velocity0: this.velocity.read() as Vec3,
+      orientation0: this.quaternion.read() as QuatWXYZ,
+      angularVelocity0: this.omega.read() as Vec3,
+      turntableAngle0: this.turntableAngle.read(),
       duration: this.duration.read(),
       dt: this.dt.read(),
-      ball_radius: this.ballRadius.read(),
-      ball_mass: this.ballMass.read(),
-      turntable_radius: this.turntableRadius.read(),
-      turntable_thickness: this.turntableThickness.read(),
-      turntable_angular_velocity: this.turntableSpin.read(),
-    };
-  }
-
-  /** Ask the model's optimiser for coefficients that steer the ball to the target, then put them in the sliders.
-   *  The sliders start the search, the result replaces them, and nothing is simulated or clamped here. */
-  private async attemptOptimise(): Promise<void> {
-    this.setStatus("optimising coefficients…", "busy");
-    if (this.optimiseButton) this.optimiseButton.disabled = true;
-    try {
-      const response = await fetch("http://127.0.0.1:8000/api/sphere/optimize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...this.baseRequest(),
-          control_coefficients: this.modes.map((mode) => mode.read()),
-          t_control: this.controlStart.read(),
-          t_control_end: this.controlEnd.read(),
-          control_start_omega: this.controlStartOmega.read(),
-          control_final_omega: this.controlFinalOmega.read(),
-          target_position: this.targetPosition.read(),
-          num_iterations: Math.round(this.iterations.read()),
-        }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        this.setStatus(`optimiser failed: ${detailText(body.detail, response.statusText)}`, "error");
-        return;
-      }
-      const found: unknown = body.control_coefficients;
-      const foundStartOmega: unknown = body.control_start_omega;
-      const foundFinalOmega: unknown = body.control_final_omega;
-      const losses: unknown = body.losses;
-      if (
-        typeof foundStartOmega !== "number" || !Number.isFinite(foundStartOmega) ||
-        typeof foundFinalOmega !== "number" || !Number.isFinite(foundFinalOmega) ||
-        !Array.isArray(found) || found.length !== this.modes.length || !found.every(Number.isFinite) ||
-        !Array.isArray(losses) || losses.length === 0
-      ) {
-        this.setStatus("optimiser response was malformed", "error");
-        return;
-      }
-
-      // Widen, never clamp: a coefficient outside the slider range must still reach the simulation as found.
-      const largest = Math.max(...found.map(Math.abs));
-      const widened = largest > MODE_LIMIT;
-      const limit = widened ? Math.ceil(largest * 1.1 * 10) / 10 : MODE_LIMIT;
-      this.modes.forEach((mode, i) => {
-        mode.setLimits(-limit, limit);
-        mode.write(found[i]);
-      });
-      this.controlStartOmega.write(foundStartOmega);
-      this.controlFinalOmega.write(foundFinalOmega);
-      this.modulationToggle.checked = true;
-      this.modulation.disabled = false;
-
-      const first = losses[0] as number;
-      const last = losses[losses.length - 1] as number;
-      this.setStatus(
-        `optimised: loss ${first.toPrecision(4)} → ${last.toPrecision(4)} over ${losses.length} iterations` +
-          `; ω_start = ${foundStartOmega.toPrecision(4)}, ω_end = ${foundFinalOmega.toPrecision(4)}` +
-          (widened ? `; sliders widened to ±${limit}` : "") +
-          ". Press Run to simulate.",
-        "ok",
-      );
-    } catch (error) {
-      this.setStatus(error instanceof Error ? error.message : String(error), "error");
-    } finally {
-      if (this.optimiseButton) this.optimiseButton.disabled = false;
-    }
-  }
-
-  /** Extra request fields; empty when modulation is off, so the plain model is what runs. */
-  private modulationPayload(): Record<string, unknown> {
-    if (!this.modulationToggle.checked) return {};
-    return {
-      control_coefficients: this.modes.map((mode) => mode.read()),
-      t_control: this.controlStart.read(),
-      t_control_end: this.controlEnd.read(),
-      control_start_omega: this.controlStartOmega.read(),
-      control_final_omega: this.controlFinalOmega.read(),
+      ballRadius: this.ballRadius.read(),
+      ballMass: this.ballMass.read(),
+      turntableRadius: this.turntableRadius.read(),
+      turntableThickness: this.turntableThickness.read(),
+      turntableSpin: this.turntableSpin.read(),
+      controlStart: this.controlStart.read(),
+      controlEnd: this.controlEnd.read(),
+      controlStartOmega: this.controlStartOmega.read(),
+      controlFinalOmega: this.controlFinalOmega.read(),
+      modes: this.modes.map((mode) => mode.read()),
     };
   }
 
@@ -366,8 +286,6 @@ export class SphereView {
     this.turntableRadius.write(p.turntableRadius);
     this.turntableThickness.write(p.turntableThickness);
     this.turntableSpin.write(p.turntableSpin);
-    this.modulationToggle.checked = p.modulate;
-    this.modulation.disabled = !p.modulate;
     this.controlStart.write(p.controlStart);
     this.controlEnd.write(p.controlEnd);
     this.controlStartOmega.write(p.controlStartOmega);
@@ -378,7 +296,6 @@ export class SphereView {
     });
     this.targetPosition.write(p.targetPosition);
     this.updateTargetMarker(); // programmatic writes do not fire "input"
-    this.iterations.write(p.optimiserIterations);
     this.applyPose(); // previews the new sizes, re-framing because the apparatus changed
   }
 
@@ -530,108 +447,67 @@ export class SphereView {
     }
   }
 
-  /** Fetch one trajectory. This is the only place simulation happens.
-   *  The backend answers 501 while sphere_on_turntable.py is unimplemented, and we
-   *  say so rather than animating something invented. */
+  /** Run one trajectory in the browser. This is the only place simulation happens.
+   *
+   *  The graph is the student's JAX, exported ahead of time; this method only hands it the panel
+   *  and hands back what it returns. A run is ~15k integration steps in WASM and takes a second
+   *  or two, which is why the work happens in a worker and the button goes busy.
+   */
   private async attemptSimulate(): Promise<void> {
-    this.setStatus("requesting sphere trajectory…", "busy");
+    this.setStatus("running the exported JAX graph in your browser…", "busy");
     this.playButton.disabled = true;
     try {
-      const response = await fetch("http://127.0.0.1:8000/api/sphere", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...this.baseRequest(), ...this.modulationPayload() }),
-      });
-      const body = await response.json().catch(() => ({}));
+      const run = await this.backend.simulate(this.readRequest());
 
-      if (response.status === 501) {
-        this.setStatus(
-          `not implemented yet — write src/jax_physics/sphere_on_turntable.py (${body.detail ?? ""})`,
-          "error",
-        );
-        return;
-      }
-      if (!response.ok) {
-        this.setStatus(`backend rejected the request: ${detailText(body.detail, response.statusText)}`, "error");
-        return;
-      }
-
-      // The spin the model actually applied, sampled by the backend. A missing or mismatched array is an error,
-      // never something to patch over.
-      if (!Array.isArray(body.turntable_angular_velocities) || !Array.isArray(body.turntable_angular_velocities_constant)) {
-        this.setStatus(
-          "backend response is missing turntable_angular_velocities or turntable_angular_velocities_constant",
-          "error",
-        );
-        return;
-      }
-      this.omegaPlot.set(body.times, body.turntable_angular_velocities, body.turntable_angular_velocities_constant);
-      const omegas: unknown = body.ball_angular_velocities;
-      if (
-        !Array.isArray(omegas) || omegas.length !== body.times.length ||
-        !omegas.every((w) => Array.isArray(w) && w.length === 3 && w.every(Number.isFinite))
-      ) {
-        this.setStatus("backend response has a missing or malformed ball_angular_velocities", "error");
-        return;
-      }
-
+      this.omegaPlot.set(run.times, run.omega, run.omegaConstant);
       this.setTrajectory({
-        times: body.times,
-        positions: body.ball_positions,
-        orientations: body.ball_orientations,
-        turntableAngles: body.turntable_angles,
-        angularVelocities: body.ball_angular_velocities,
+        times: run.times,
+        positions: run.positions,
+        orientations: run.orientations,
+        turntableAngles: run.turntableAngles,
+        angularVelocities: run.angularVelocities,
       });
       // PlaybackClock needs velocities for its own sampling; the sphere view
       // reads orientation out of the trajectory itself, via showAt().
       this.clock = new PlaybackClock({
-        times: body.times,
-        positions: body.ball_positions,
-        velocities: body.ball_velocities,
-        meta: body.meta,
-      } as Trajectory);
+        times: run.times,
+        positions: run.positions,
+        velocities: run.velocities,
+        meta: {
+          dt: run.meta.dt,
+          duration: run.meta.duration,
+          integrator: run.meta.integrator,
+          dtype: run.meta.dtype,
+          includesInitialState: run.meta.includesInitialState,
+          source: run.meta.source,
+        },
+      });
       this.clock.speed = this.speed.read();
       // Draw at the sizes the model actually ran with, not the input fields.
       this.setGeometry(
         {
-          ballRadius: body.meta?.ball_radius,
-          turntableRadius: body.meta?.turntable_radius,
-          turntableThickness: body.meta?.turntable_thickness,
-          turntablePosition: body.meta?.turntable_position,
+          ballRadius: run.meta.ballRadius,
+          turntableRadius: run.meta.turntableRadius,
+          turntableThickness: run.meta.turntableThickness,
+          turntablePosition: run.meta.turntablePosition,
         },
         false,
       );
-      if (!Array.isArray(body.ball_positions_constant) || body.ball_positions_constant.length < 2) {
-        this.setStatus("backend response is missing ball_positions_constant", "error");
-        return;
-      }
-      this.paths = { fourier: body.ball_positions, constant: body.ball_positions_constant };
+      this.paths = { fourier: run.positions, constant: run.positionsConstant };
       this.build();
       this.drawPaths();
       this.playButton.disabled = false;
       this.playButton.textContent = "Start";
-      this.showAt(body.times[0]);
+      this.showAt(run.times[0]);
       this.updateTimeLabel();
-      const drift = body.meta?.max_quaternion_drift ?? 0;
       this.setStatus(
-        `trajectory received — ${body.times.length} samples, dt = ${body.meta?.dt} s` +
-          `  ·  max |q| drift ${drift.toExponential(1)}`,
+        `trajectory computed in-browser — ${run.times.length} samples, dt = ${run.meta.dt} s` +
+          `  ·  max |q| drift ${run.meta.maxQuaternionDrift.toExponential(1)}`,
         "ok",
       );
     } catch (error) {
-      // A rejected fetch cannot tell "server is down" apart from "server
-      // replied but the browser blocked it". Ask /api/health before blaming
-      // the former, otherwise this reports the wrong cause.
-      const reachable = await fetch("http://127.0.0.1:8000/api/health")
-        .then((r) => r.ok)
-        .catch(() => false);
-      this.setStatus(
-        reachable
-          ? `backend is up but the request failed — check its terminal for a traceback (${error})`
-          : "no Python backend running — start it with: uv run --group viewer " +
-              "uvicorn viewer.backend.server:app --port 8000",
-        "error",
-      );
+      // ContractError carries a specific message; anything else is a worker or WASM failure.
+      this.setStatus(error instanceof Error ? error.message : String(error), "error");
     }
   }
 

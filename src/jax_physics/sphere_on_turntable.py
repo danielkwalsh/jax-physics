@@ -119,7 +119,7 @@ def fourier_helper(x, coefficients, domain_length):
     sine_basis_template = lambda n: jnp.sin(n*jnp.pi*x / domain_length)
     n_vals = jnp.arange(1, num_coeffs + 1)
     sine_basis = sine_basis_template(n_vals)
-    return jnp.dot(coefficients, sine_basis)
+    return jnp.sum(coefficients * sine_basis)
 
 def turntable_angular_velocity(time, params):
     """Constant spin before t_control, a controlled interval, then the final spin held constant.
