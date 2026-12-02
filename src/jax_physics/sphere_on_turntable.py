@@ -33,7 +33,6 @@ from dataclasses import dataclass
 import functools
 import jax
 import jax.numpy as jnp
-from jax_physics.studies.heat_diffusion_oed import learning_rate
 import optax
 
 from jax_physics.quaternions import normalize, quat_dot_from_omega
@@ -101,6 +100,12 @@ class TurntableParams:
     def ball_inertia_tensor(self) -> jax.Array:
         return 2.0 / 5 * self.ball_mass * self.ball_radius **2 * jnp.eye(3)
 
+    @property
+    def ball_inverse_inertia_tensor(self) -> jax.Array:
+        # Note: this assumes the tensor is diagonal.
+        diagonal_entries = jnp.diag(self.ball_inertia_tensor)
+        return jnp.diag(1 / diagonal_entries)
+
 
 # ---------------------------------------------------------------------------
 # Turntable drive
@@ -152,7 +157,7 @@ def turntable_angular_velocity_history(params, times):
 # ---------------------------------------------------------------------------
 
 def get_ball_contact_radius_vector(state):
-    return state.ball_position.at[3].set(0.0)
+    return state.ball_position.at[2].set(0.0)
 
 def get_velocity_from_radius_and_omega(radius, omega):
     return jnp.cross(omega, radius)
@@ -223,7 +228,7 @@ def state_derivative(state, time, params, inputs):
     ball_acceleration = get_friction_force_on_ball(state, time, params) / params.ball_mass
     ball_quaternion_dot = quat_dot_from_omega(state.ball_orientation, ball_angular_velocity)
     total_torque_on_ball = get_friction_torque_on_ball(state, time, params) + get_air_viscosity_torque_on_ball(state, time, params)
-    ball_angular_acceleration = jnp.linalg.solve(params.ball_inertia_tensor, total_torque_on_ball)
+    ball_angular_acceleration = params.ball_inverse_inertia_tensor @ total_torque_on_ball
     turntable_angular_velocityvar = turntable_angular_velocity(time, params) #params.turntable_angular_velocity
 
     return TurntableState(ball_position=ball_velocity, ball_velocity=ball_acceleration, ball_orientation=ball_quaternion_dot, ball_angular_velocity=ball_angular_acceleration, turntable_angle=turntable_angular_velocityvar)
