@@ -18,7 +18,6 @@ const MODEL_URL = "models/sphere.onnx";
 /** What export_model.py records alongside the graph. Read rather than assumed, so a rebuilt
  *  artifact whose inputs moved is caught here instead of producing a plausible wrong answer. */
 interface SphereModelMeta {
-  built_at: string;
   source: string;
   input_order: string[];
   output_order: string[];
@@ -70,7 +69,6 @@ export interface SphereRunMeta {
   duration: number;
   dtype: string;
   integrator: string;
-  builtAt: string;
   source: string;
   /** False: lax.scan omits the state at times[0]. Contract §4. */
   includesInitialState: boolean;
@@ -121,9 +119,8 @@ export class SphereOnnxBackend {
 
   async describe(): Promise<string> {
     const meta = await this.getMeta();
-    const built = new Date(meta.built_at).toLocaleString();
     return (
-      `exported from ${meta.source} at ${built} · ${meta.dtype} · ${meta.integrator} · ` +
+      `exported from ${meta.source} · ${meta.dtype} · ${meta.integrator} · ` +
       `verified to ${meta.verified_max_abs_error.toExponential(1)}`
     );
   }
@@ -173,7 +170,6 @@ export class SphereOnnxBackend {
         duration: request.duration,
         dtype: meta.dtype,
         integrator: meta.integrator,
-        builtAt: meta.built_at,
         source: this.id,
         includesInitialState: false,
         maxQuaternionDrift: quaternionDrift(applied.orientations),

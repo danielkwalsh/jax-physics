@@ -1,0 +1,20 @@
+{
+  "source": "src/jax_physics/harmonic_oscillator.py",
+  "input_names": [
+    "in_0",
+    "in_1",
+    "in_2"
+  ],
+  "output_names": [
+    "loop_out_1",
+    "loop_out_0"
+  ],
+  "output_order": [
+    "positions",
+    "velocities"
+  ],
+  "dtype": "float64",
+  "integrator": "forward_euler",
+  "verified_max_abs_error": 2.220446049250313e-16,
+  "tolerance": 1e-12
+}

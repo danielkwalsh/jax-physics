@@ -22,7 +22,6 @@ const MODEL_URL = "/models/oscillator.onnx";
 const META_URL = "/models/oscillator.json";
 
 interface ModelMeta {
-  built_at: string;
   source: string;
   output_order: string[];
   dtype: string;
@@ -71,8 +70,7 @@ export class OnnxBackend implements TrajectorySource {
 
   async describe(): Promise<string> {
     const meta = await this.getMeta();
-    const built = new Date(meta.built_at).toLocaleString();
-    return `exported from ${meta.source} at ${built} · ${meta.dtype} · ${meta.integrator} · verified to ${meta.verified_max_abs_error.toExponential(1)}`;
+    return `exported from ${meta.source} · ${meta.dtype} · ${meta.integrator} · verified to ${meta.verified_max_abs_error.toExponential(1)}`;
   }
 
   async simulate(request: OscillatorRequest): Promise<Trajectory> {

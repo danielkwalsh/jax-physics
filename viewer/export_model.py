@@ -22,7 +22,6 @@ requires no re-export. What IS baked in:
 
 import json
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -143,7 +142,6 @@ def export_oscillator() -> int:
     _write_meta(
         OSCILLATOR_META_PATH,
         {
-            "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "source": _relative(sources.OSCILLATOR_PATH),
             "input_names": input_names,
             "output_names": output_names,
@@ -343,7 +341,6 @@ def export_sphere() -> int:
     _write_meta(
         SPHERE_META_PATH,
         {
-            "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "source": _relative(sources.SPHERE_PATH),
             "input_names": input_names,
             "output_names": output_names,

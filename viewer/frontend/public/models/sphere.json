@@ -1,0 +1,71 @@
+{
+  "source": "src/jax_physics/sphere_on_turntable.py",
+  "input_names": [
+    "in_0",
+    "in_1",
+    "in_2",
+    "in_3",
+    "in_4",
+    "in_5",
+    "in_6",
+    "in_7",
+    "in_8",
+    "in_9",
+    "in_10",
+    "in_11",
+    "in_12",
+    "in_13",
+    "in_14",
+    "in_15"
+  ],
+  "output_names": [
+    "loop_out_0",
+    "loop_out_1",
+    "loop_out_2",
+    "loop_out_3",
+    "loop_out_4",
+    "where_out_1",
+    "concat_out_0"
+  ],
+  "input_order": [
+    "position0",
+    "velocity0",
+    "orientation0",
+    "angular_velocity0",
+    "turntable_angle0",
+    "ball_radius",
+    "ball_mass",
+    "turntable_radius",
+    "turntable_thickness",
+    "turntable_angular_velocity",
+    "t_control",
+    "t_control_end",
+    "control_start_omega",
+    "control_final_omega",
+    "control_coefficients",
+    "times"
+  ],
+  "output_order": [
+    "positions",
+    "velocities",
+    "orientations",
+    "angular_velocities",
+    "turntable_angles",
+    "turntable_omegas",
+    "turntable_position"
+  ],
+  "mode_count": 20,
+  "dtype": "float64",
+  "integrator": "forward_euler",
+  "rows": "len(times) - 1, for times[1:]",
+  "verified_max_abs_error": 1.822759825020892e-12,
+  "verified_max_quaternion_drift": 3.3306690738754696e-16,
+  "tolerance": 1e-09,
+  "scenarios": [
+    "panel defaults",
+    "constant drive",
+    "starting off the platter",
+    "contact point at rest",
+    "short run, coarse dt"
+  ]
+}
