@@ -51,37 +51,46 @@ export function scalarField(
   return { row, read: () => Number(input.value), write: (next) => (input.value = String(next)) };
 }
 
-export const SPEED_MIN = 0.1;
+export const SPEED_MIN = 0.01;
 export const SPEED_MAX = 3;
 export const REAL_TIME = 1;
 
-/** Playback speed in simulated seconds per wall-clock second, so 1 is real time. The tick under the
- *  slider marks where 1× sits and the button returns to it exactly. `onChange` fires on every change,
- *  including the reset. */
+/** Playback speed in simulated seconds per wall-clock second. The slider stores log10(speed),
+ *  giving each decade equal space; zero maps to exactly 1× for the initial value and reset.
+ *  `onChange` fires on every change, including the reset. */
 export function speedField(onChange: (speed: number) => void): { row: HTMLElement; read: () => number } {
   const slider = el("input", {
-    type: "range", min: String(SPEED_MIN), max: String(SPEED_MAX), step: "0.1", value: String(REAL_TIME),
+    type: "range", min: String(Math.log10(SPEED_MIN)), max: String(Math.log10(SPEED_MAX)),
+    step: "any", value: String(Math.log10(REAL_TIME)), "aria-label": "Playback speed",
+    title: "Logarithmic playback speed from 0.01× to 3×. Changes viewing speed only.",
   });
   const readout = el("span", { class: "speed-readout" });
-  const read = () => Number(slider.value);
+  const read = () => Math.min(SPEED_MAX, Math.max(SPEED_MIN, 10 ** Number(slider.value)));
   const sync = () => {
-    readout.textContent = `${read().toFixed(1)}×`;
-    readout.classList.toggle("real-time", Math.abs(read() - REAL_TIME) < 1e-9);
-    onChange(read());
+    const speed = read();
+    const label = `${Number(speed.toPrecision(3))}×`;
+    readout.textContent = label;
+    slider.setAttribute("aria-valuetext", `${label} playback speed`);
+    readout.classList.toggle("real-time", Math.abs(speed - REAL_TIME) < 1e-9);
+    onChange(speed);
   };
   slider.addEventListener("input", sync);
 
-  const tick = el("div", { class: "speed-tick" }, [el("span", {}, ["1×"])]);
-  tick.style.setProperty("--frac", String((REAL_TIME - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)));
+  const ticks = [0.01, 0.1, 1].map((speed) => {
+    const tick = el("div", { class: `speed-tick${speed === SPEED_MIN ? " speed-tick-start" : ""}`, "aria-hidden": "true" },
+      [el("span", {}, [`${speed}×`])]);
+    tick.style.setProperty("--frac", String(Math.log10(speed / SPEED_MIN) / Math.log10(SPEED_MAX / SPEED_MIN)));
+    return tick;
+  });
   const reset = button("1×", () => {
-    slider.value = String(REAL_TIME);
+    slider.value = String(Math.log10(REAL_TIME));
     sync();
   });
   reset.className = "speed-reset";
   reset.title = "Real time: one simulated second per second";
 
   sync();
-  const track = el("div", { class: "speed-track" }, [slider, tick]);
+  const track = el("div", { class: "speed-track" }, [slider, ...ticks]);
   const row = el("div", { class: "field speed-field" }, [el("span", {}, ["playback speed"]), readout, reset, track]);
   return { row, read };
 }

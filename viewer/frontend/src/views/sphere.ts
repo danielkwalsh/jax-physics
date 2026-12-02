@@ -147,21 +147,25 @@ export class SphereView {
     if (this.clock) this.clock.speed = speed;
   });
   private readonly status = el("p", { class: "status" }, ["pose preview — not a simulation"]);
+  private readonly playbackStatus = el("p", { class: "playback-status", role: "status", "aria-live": "polite" });
+  private completedRequest: string | null = null;
+  private parametersChanged = true;
+  private simulating = false;
   private readonly timeLabel = el("p", { class: "time" }, ["t = —"]);
   private readonly omegaPlot = new OmegaPlot();
   private paths: Record<TraceName, Vec3[]> | null = null;
   private pathLines: Line2[] = [];
   private readonly playButton = button("Play", () => this.togglePlay());
   private readonly runButton = button("Run simulation", () => void this.attemptSimulate());
-  private readonly presetButton = button("Turntable preset", () => this.applyPreset());
+  private readonly presetButton = button("Reveal optimized solution", () => this.applyPreset());
   private manualAttempts = 0;
   private usingPreset = false;
   private guidanceDismissed = false;
   private lastManual: { request: SphereRunRequest; target: number[]; run: SphereRun } | null = null;
   private readonly restoreButton = button("View my last attempt", () => this.restoreManualAttempt());
-  private readonly revealButton = button("Reveal the tuned parameters", () => this.applyPreset());
+  private readonly revealButton = button("Reveal optimized solution", () => this.applyPreset());
   private readonly guidance = el("div", { class: "attempt-guidance", "aria-live": "polite" }, [
-    el("p", {}, ["Ready to compare? Reveal the tuned parameters, or keep experimenting."]),
+    el("p", {}, ["Ready to compare your attempt with an optimized solution?"]),
     el("div", { class: "buttons" }, [this.revealButton, button("Keep experimenting", () => {
       this.guidanceDismissed = true;
       this.guidance.hidden = true;
@@ -175,8 +179,9 @@ export class SphereView {
   private disposed = false;
 
   constructor(private readonly stage: Stage) {
-    this.playButton.disabled = true;
-
+    for (const button of [this.presetButton, this.revealButton]) {
+      button.title = "Load the default starting conditions and target, together with precomputed controls optimized for that setup. This replaces your current settings.";
+    }
     this.timeline.disabled = true;
     this.guidance.hidden = true;
     this.restoreButton.hidden = true;
@@ -211,6 +216,7 @@ export class SphereView {
       el("div", { class: "buttons playback-actions" }, [this.playButton]),
       el("div", { class: "playback-timeline" }, [this.timeLabel, this.timeline]),
       this.speed.row,
+      this.playbackStatus,
     );
     this.timeline.addEventListener("input", () => {
       if (!this.clock) return;
@@ -222,9 +228,9 @@ export class SphereView {
     this.addFieldHelp();
     this.panel.addEventListener("input", (event) => {
       if (event.target instanceof HTMLInputElement && event.target !== this.omegaToggle &&
-          !this.omegaPlot.element.contains(event.target)) {
+          !this.omegaPlot.element.contains(event.target) && !this.targetPosition.row.contains(event.target)) {
         this.usingPreset = false;
-        this.setStatus("Parameters changed. Run simulation to compute a new attempt.", "ok");
+        this.parametersEdited();
       }
     });
 
@@ -275,11 +281,11 @@ export class SphereView {
   /** All modes to zero, and the sliders back to their default range. */
   private zeroModes(): void {
     this.usingPreset = false;
-    this.setStatus("Parameters changed. Run simulation to compute a new attempt.", "ok");
     this.modes.forEach((mode) => {
       mode.setLimits(-MODE_LIMIT, MODE_LIMIT);
       mode.write(0);
     });
+    this.parametersEdited();
   }
 
   /** The panel, as one typed request. Plain numbers; the backend owns all validation. */
@@ -334,6 +340,7 @@ export class SphereView {
     });
     this.targetPosition.write(p.targetPosition);
     this.updateTargetMarker(); // programmatic writes do not fire "input"
+    this.parametersEdited();
     this.setStatus("Tuned preset loaded, including its original starting conditions and target. Run simulation to try it.", "ok");
   }
 
@@ -479,8 +486,10 @@ export class SphereView {
    *  and hands back what it returns. A run is ~15k integration steps in WASM and takes a second
    *  or two, which is why the work happens in a worker and the button goes busy.
    */
-  private async attemptSimulate(): Promise<void> {
-    if (this.runButton.disabled) return;
+  private async attemptSimulate(autoPlay = false): Promise<void> {
+    if (this.simulating) return;
+    this.simulating = true;
+    this.playbackPanel.setAttribute("aria-busy", "true");
     this.clock?.pause();
     this.panel.querySelectorAll<HTMLElement>(".parameter-section").forEach((section) => { section.inert = true; });
     this.runButton.disabled = true;
@@ -488,7 +497,8 @@ export class SphereView {
     this.revealButton.disabled = true;
     this.restoreButton.disabled = true;
     this.timeline.disabled = true;
-    this.setStatus("running the exported JAX graph in your browser…", "busy");
+    this.setStatus("Simulating…", "busy");
+    this.updateTimeLabel();
     this.playButton.disabled = true;
     try {
       const request = this.readRequest();
@@ -496,7 +506,10 @@ export class SphereView {
       const run = await this.backend.simulate(request);
       if (this.disposed) return;
 
+      this.completedRequest = JSON.stringify(request);
+      this.parametersChanged = false;
       this.displayRun(run);
+      if (autoPlay) this.clock?.play();
       if (!this.usingPreset) {
         this.lastManual = { request, target, run };
         this.manualAttempts += 1;
@@ -506,14 +519,17 @@ export class SphereView {
       // ContractError carries a specific message; anything else is a worker or WASM failure.
       this.setStatus(error instanceof Error ? error.message : String(error), "error");
     } finally {
+      this.simulating = false;
+      this.playbackPanel.setAttribute("aria-busy", "false");
       this.panel.querySelectorAll<HTMLElement>(".parameter-section").forEach((section) => { section.inert = false; });
       this.runButton.disabled = false;
       this.presetButton.disabled = false;
       this.revealButton.disabled = false;
       this.restoreButton.disabled = false;
-      this.playButton.disabled = !this.clock;
+      this.playButton.disabled = false;
       this.timeline.disabled = !this.clock;
       this.updateTimeLabel();
+      if (!this.status.classList.contains("error")) this.updatePlaybackStatus();
     }
   }
 
@@ -540,59 +556,61 @@ export class SphereView {
     this.modes.forEach((mode, i) => mode.write(p.modes[i]));
     this.targetPosition.write(target);
     this.usingPreset = false;
+    this.completedRequest = JSON.stringify(p);
+    this.parametersChanged = false;
     this.displayRun(run);
     this.setStatus("Your last manual attempt is restored. Play or scrub to compare, or keep experimenting.", "ok");
   }
 
   private displayRun(run: SphereRun): void {
-  this.omegaPlot.set(run.times, run.omega, run.omegaConstant);
-  this.setTrajectory({
-    times: run.times,
-    positions: run.positions,
-    orientations: run.orientations,
-    turntableAngles: run.turntableAngles,
-    angularVelocities: run.angularVelocities,
-  });
-  // PlaybackClock needs velocities for its own sampling; the sphere view
-  // reads orientation out of the trajectory itself, via showAt().
-  this.clock = new PlaybackClock({
-    times: run.times,
-    positions: run.positions,
-    velocities: run.velocities,
-    meta: {
-      dt: run.meta.dt,
-      duration: run.meta.duration,
-      integrator: run.meta.integrator,
-      dtype: run.meta.dtype,
-      includesInitialState: run.meta.includesInitialState,
-      source: run.meta.source,
-    },
-  });
-  this.clock.speed = this.speed.read();
-  // Draw at the sizes the model actually ran with, not the input fields.
-  this.setGeometry(
-    {
-      ballRadius: run.meta.ballRadius,
-      turntableRadius: run.meta.turntableRadius,
-      turntableThickness: run.meta.turntableThickness,
-      turntablePosition: run.meta.turntablePosition,
-    },
-    false,
-  );
-  this.paths = { fourier: run.positions, constant: run.positionsConstant };
-  this.build();
-  this.drawPaths();
-  this.playButton.disabled = false;
-  this.playButton.textContent = "Play";
-  this.timeline.min = String(this.clock.start);
-  this.timeline.max = String(this.clock.end);
-  this.showAt(run.times[0]);
-  this.updateTimeLabel();
-  this.setStatus(
-    `trajectory computed in-browser — ${run.times.length} samples, dt = ${run.meta.dt} s` +
-      `  ·  max |q| drift ${run.meta.maxQuaternionDrift.toExponential(1)}`,
-    "ok",
-  );
+    this.omegaPlot.set(run.times, run.omega, run.omegaConstant);
+    this.setTrajectory({
+      times: run.times,
+      positions: run.positions,
+      orientations: run.orientations,
+      turntableAngles: run.turntableAngles,
+      angularVelocities: run.angularVelocities,
+    });
+    // PlaybackClock needs velocities for its own sampling; the sphere view
+    // reads orientation out of the trajectory itself, via showAt().
+    this.clock = new PlaybackClock({
+      times: run.times,
+      positions: run.positions,
+      velocities: run.velocities,
+      meta: {
+        dt: run.meta.dt,
+        duration: run.meta.duration,
+        integrator: run.meta.integrator,
+        dtype: run.meta.dtype,
+        includesInitialState: run.meta.includesInitialState,
+        source: run.meta.source,
+      },
+    });
+    this.clock.speed = this.speed.read();
+    // Draw at the sizes the model actually ran with, not the input fields.
+    this.setGeometry(
+      {
+        ballRadius: run.meta.ballRadius,
+        turntableRadius: run.meta.turntableRadius,
+        turntableThickness: run.meta.turntableThickness,
+        turntablePosition: run.meta.turntablePosition,
+      },
+      false,
+    );
+    this.paths = { fourier: run.positions, constant: run.positionsConstant };
+    this.build();
+    this.drawPaths();
+    this.playButton.disabled = false;
+    this.playButton.textContent = "Play";
+    this.timeline.min = String(this.clock.start);
+    this.timeline.max = String(this.clock.end);
+    this.showAt(run.times[0]);
+    this.updateTimeLabel();
+    this.setStatus(
+      `trajectory computed in-browser — ${run.times.length} samples, dt = ${run.meta.dt} s` +
+        `  ·  max |q| drift ${run.meta.maxQuaternionDrift.toExponential(1)}`,
+      "ok",
+    );
     this.timeline.disabled = false;
   }
 
@@ -642,7 +660,11 @@ export class SphereView {
   }
 
   private togglePlay(): void {
-    if (!this.clock) return;
+    if (this.simulating) return;
+    if (!this.clock || this.parametersChanged) {
+      void this.attemptSimulate(true);
+      return;
+    }
     this.clock.toggle();
     this.showAt(this.clock.time);
     this.updateTimeLabel();
@@ -657,8 +679,10 @@ export class SphereView {
   }
 
   private updateTimeLabel(): void {
+    this.playButton.textContent = this.simulating ? "Simulating…"
+      : this.parametersChanged || !this.clock ? "Play"
+      : this.clock.playing ? "Pause" : this.clock.finished ? "Replay" : "Play";
     if (!this.clock) return;
-    this.playButton.textContent = this.clock.playing ? "Pause" : this.clock.finished ? "Replay" : "Play";
     this.timeline.value = String(this.clock.time);
     this.timeline.setAttribute("aria-valuetext", `${this.clock.time.toFixed(3)} seconds`);
     this.timeLabel.textContent = `t = ${this.clock.time.toFixed(3)} s / ${this.clock.end.toFixed(2)} s`;
@@ -691,9 +715,34 @@ export class SphereView {
     }
   }
 
+  private parametersEdited(): void {
+    // Compare the actual simulation inputs so reverting an edit reuses the existing run.
+    // The visual target, playback speed and trace visibility are deliberately absent.
+    this.parametersChanged = JSON.stringify(this.readRequest()) !== this.completedRequest;
+    if (this.parametersChanged) this.clock?.pause();
+    this.setStatus(this.parametersChanged
+      ? "Parameters changed. Press Play or Run simulation to compute a new attempt."
+      : "Parameters match the current simulation. Press Play to resume.", "ok");
+    this.updateTimeLabel();
+  }
+
+  private updatePlaybackStatus(): void {
+    this.playbackStatus.className = "playback-status";
+    this.playbackStatus.textContent = this.simulating ? "Simulating…"
+      : !this.clock ? "Press Play to simulate and start playback."
+      : this.parametersChanged ? "Parameters changed · showing previous result. Play will simulate again."
+      : "Simulation ready";
+  }
+
   private setStatus(text: string, kind: "ok" | "busy" | "error"): void {
     this.status.textContent = text;
     this.status.className = `status ${kind}`;
+    if (kind === "error") {
+      this.playbackStatus.className = "playback-status error";
+      this.playbackStatus.textContent = `Simulation unavailable: ${text}${this.clock ? " Showing previous result." : ""}`;
+    } else {
+      this.updatePlaybackStatus();
+    }
   }
 
   dispose(): void {
