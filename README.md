@@ -1,91 +1,126 @@
 # jax-physics
 
-Learning JAX by writing physics simulations, with a browser viewer to watch
-them run.
+This repo is a project I developed to further develop my skills with JAX by studying a demo I saw at a science museum: the surprising physical behavior of a ball rolling on a spinning turntable. I was fascinated that rather than immediately being flung off of the turntable, the ball moves in a circular orbit, but slowly spirals outward until it completely shoots away. While playing with the physical model at the museum, I became obsessed with the idea of trying to modulate the speed of the turntable such that the ball remains controlled for as long as possible. So I used my hands as turntable brakes and began developing an intuition through trial and error for what -- if anything -- I could do to tweak the wheel's speed and keep the ball under control.
 
-The physics is hand-written and lives in `src/jax_physics/`. The viewer in
-`viewer/` renders it and contains no physics of its own.
+After some time, I felt like I was getting the knack of it a bit, but I left the museum wanting to understand this physical system better, and wanting to solve it as a control problem. This was a perfect opportunity to write some JAX code and simulate the process myself, and then use automatic differentiation and an optimization routine (Adam) to optimize control parameters using reverse-mode differentiation. This project taught me a few things: not only is it possible to keep the ball from spiraling outward, and recover the ball once it starts oscillating, but the radial position of the ball can also be controlled by judicious choice of the turntable speed.
 
-## Setup
+## Turntable simulation
+
+The model follows a uniform solid sphere on a horizontal turntable.
+Friction at the contact point changes both the ball's velocity and its spin.
+All positions and velocities are measured in the fixed lab frame.
+
+The main assumptions are:
+
+- The ball and turntable are rigid, with contact at a single point.
+- The ball stays on a horizontal surface, so the normal force is $N = mg$.
+Bouncing and vertical motion are not modeled.
+- The turntable's angular velocity is prescribed, and serves as the (continuous) parameter to be optimized.
+- I experimented with viscous air drag, and Coulombic friction laws.
+- Outside the turntable radius, the ball encounters a stationary (non-rotating) surface  
+with the same friction law, rather than falling off an edge.
+
+For a ball of mass $m$ and radius $R$, the moment of inertia about any
+axis through its center is
+
+$$
+I = \frac{2}{5}mR^2.
+$$
+
+### Contact and friction
+
+The ball can slip as well as roll. Its contact-point velocity depends
+on both its linear velocity $\mathbf{v}$ and angular velocity
+$\boldsymbol{\omega}$:
+
+$$
+\mathbf{v}_{\mathrm{ball}}
+= \mathbf{v} + \boldsymbol{\omega} \times (-R\hat{\mathbf{z}}).
+$$
+
+At a point $\mathbf{r} = (x,y,0)$ on the turntable, the surface velocity is
+
+$$
+\mathbf{v}_{\mathrm{table}}
+= \Omega(t)\hat{\mathbf{z}} \times \mathbf{r}.
+$$
+
+Friction acts to reduce the difference between these velocities. Define
+$\mathbf{u} = \mathbf{v}_{\mathrm{table}}-\mathbf{v}_{\mathrm{ball}}$  
+and $s = \mathbf{u}_2$. The implemented force law is inspired by traditional Coulombic friction:  static friction is modeled by introducing a large power-law velocity-mismatch force term at the contact point, up until a threshold velocity, at which point the friction force drops to constant kinetic friction.
+
+$$
+\mathbf{F}_f =
+\begin{cases}
+\mathbf{0}, & s = 0,\\
+\mu_s mg \left(\dfrac{s}{s_0}\right)^p \dfrac{\mathbf{u}}{s},
+& 0 < s \leq s_0,\\
+\mu_k mg \dfrac{\mathbf{u}}{s}, & s > s_0.
+\end{cases}
+$$
+
+Here $s_0$ sets the low-speed transition and $p$ controls the shape of
+the ramp. This approximates friction near rest; it does not enforce
+an exact no-slip constraint.
+
+### Equations of motion
+
+The same friction force accelerates the ball and produces a torque
+about its center:
+
+$$
+m\dot{\mathbf{v}} = \mathbf{F}_f,
+\qquad
+I\dot{\boldsymbol{\omega}}
+= (-R\hat{\mathbf{z}}) \times \mathbf{F}_f,
+\qquad
+\dot{\mathbf{x}} = \mathbf{v}.
+$$
+
+For now, the simulation uses simple forward Euler integration. Orientation is tracked  
+with a quaternion, which is normalized after each step. Orientation is only integrated for visualization purposes, as the ball's moment of inertia is isotropic, so orientation is a cyclic (ignorable) coordinate of the the equations of motion.
+
+## Controlling the rotation
+
+To control the rotation, I approached it as an open-loop control problem. Provide a target position of the ball as a function of time, define a loss function (simple L2 loss between ball's position and target position). After exploring the physics, it became clear that the ball's position behaved a bit like a particle in a magnetic field: it tended to have a fast gyrokinetic "orbiting motion", following a guiding gyrocenter motion that can move gradually. I considered building a control basis using a piecewise-linear driver, but I ended up opting for a linearly ramping function plus a half-range Fourier sine basis to enable a family of continuous functions starting and ending at different values (linear function term introduced to avoid Gibbs phenomenon).
+
+$$
+\Omega(t)
+= \Omega_{\mathrm{start}}
++ \left(\Omega_{\mathrm{end}}-\Omega_{\mathrm{start}}\right)\frac{\tau}{T}
++ \sum_{k=1}^{K} b_k \sin\left(\frac{k\pi\tau}{T}\right),
+\qquad 0 \leq \tau \leq T,
+$$
+
+$$
+\tau = t-t_{\mathrm{start}},
+\qquad T = t_{\mathrm{end}}-t_{\mathrm{start}}.
+$$
+
+## Running it
 
 ```bash
 uv sync
-uv run src/jax_physics/harmonic_oscillator.py    # runs the oscillator, opens a plot
 uv run pytest
 ```
 
 `uv` reads `.python-version` and will fetch Python 3.13 if you don't have it.
-
-## What's here
-
-```
-src/jax_physics/
-    harmonic_oscillator.py      3D harmonic oscillator: forward Euler driven by lax.scan
-    sphere_on_turntable.py
-                      rigid sphere on a rotating turntable, with friction
-    quaternions.py    quaternion algebra shared by the models
-    studies/          self-contained investigations, not loaded by the viewer
-viewer/               browser visualisation (see viewer/README.md)
-docs/                 the simulation/viewer contract and an export experiment
-tests/                tests for the viewer boundary, not for the physics
-notebooks/            scratch work
-```
-
-## The oscillator
-
-`harmonic_oscillator.py` integrates a mass on a spring in three dimensions. State is a
-dict pytree, `{"x": (3,), "v": (3,)}`, and `spring_force` is elementwise — so
-it is really three independent oscillators sharing one `k` and `m`. Give it
-initial conditions on more than one axis and you get a Lissajous figure.
-
-```python
-times = np.arange(0, 10, 0.01)
-history = run_simulation(update, {"x": ..., "v": ...}, times)
-```
-
-## Watch it in the browser
 
 ```bash
 uv run --with jax2onnx --with onnx --with onnxruntime python viewer/export_model.py
 cd viewer/frontend && npm install && npm run dev
 ```
 
-Then open <http://localhost:5173>. Your `run_simulation` is compiled to a
-4.8 KiB artifact and executed in WebAssembly, matching local JAX to 3.6e-7 —
-no Python runs while it plays. Details in [`viewer/README.md`](viewer/README.md).
+Then open <http://localhost:5173> to view the turntable simulation.
 
-## Things to know
+## Results
 
-**Precision depends on how you start it.** `uv run src/jax_physics/harmonic_oscillator.py`
-runs in **float32**. `import jax_physics.harmonic_oscillator` runs in **float64**,
-because the package `__init__` calls `jax.config.update("jax_enable_x64", True)`
-first. Same code, different numbers. Worth deciding deliberately — if you want
-float64 everywhere, put the config call at the top of `harmonic_oscillator.py` itself.
+The optimizer is able to compute control parameters to move the ball from one radius to any other radius, at least away from the origin. It is also able to recover control of the ball even once the ball has already started losing control by adding just the right bump to kick it back to where it needs to be. The optimizer obtains solutions that converge excellently to the target position of the ball, however, only radial control is demonstrated, not circumferential control (along theta).  
+  
+The linear ramp of the controled turntable speed turns out to be instrumental for controling the radial position of the ball: gradually increasing the turntable's speed tends to move the ball toward the origin, while reducing it moves it outwards. This characterizes the gyrocenter motion of the ball, but oscillations about the gyrocenter still need to be tamed by introducing control excursions from a pure ramp function. Inspecting the computed Fourier coefficients makes this evident.   
+  
+Qualitatively, a rapid increase in turntable speed causes the ball's center to immediately move in the direction of the table's spin (the ball's spin can't keep up), and conversely a rapid decrease causes the ball to move in the opposite direction of the table's spin (the ball is rolling faster than the table spins beneath it, so it rolls backwards a bit). The physics works out such that the axis along these two directions behaves analogous to a momentum conjugate to the radial variable, so the sign of the theta-displacement of the ball acts to determine whether the ball will move inwards or outwards. Putting the conceptual pieces together, the qualitative picture for control turns out to be to control radius by controling theta to be appropriately signed to drive the ball in the radial direction you want, and control theta by either increasing or decreasing the speed of the turntable to cause the ball's existing angular velocity to either make the ball fall behind or roll ahead.
 
-**Forward Euler is unconditionally unstable for oscillators.** Energy grows
-about 10.5% over the default 10-second run no matter how small `dt` gets;
-shrinking the step slows the growth but never removes it. You can see the orbit
-spiralling outward in the viewer. Semi-implicit (symplectic) Euler — update
-velocity first, then use the *new* velocity for position — fixes it for free.
+## Limitations and next steps
 
-**This runs on CPU.** There is no working JAX GPU backend on Apple Silicon:
-`jax-metal` was last released in October 2024 against `jaxlib 0.4`, and CUDA
-needs NVIDIA hardware. It costs nothing here, since integrating a handful of
-state variables is sequential and latency-bound, the one workload a GPU is bad
-at. If a `vmap` over 10⁵ initial conditions ever gets slow, the same code runs
-unchanged on a cloud GPU with `jax[cuda12]`.
-
-## Known rough edges in harmonic_oscillator.py
-
-Flagged, not fixed — these are yours. Full detail with acceptance tests in
-[`docs/simulation_viewer_contract.md`](docs/simulation_viewer_contract.md) §6.
-
-- The module runs the simulation and calls `fig.show()` at **import** time, so
-  importing it opens a browser tab. Needs an `if __name__ == "__main__":` guard.
-- `lax.scan` emits `N-1` states and omits `t = 0`, but the plot passes all `N`
-  times to `go.Scatter`. Plotly truncates silently, so every plotted point is
-  labelled one step early.
-- `k` and `m` are module globals, so they can't be varied per call or
-  differentiated with respect to.
-- `run_simulation` takes an `update` argument it never uses; `step` calls the
-  module-level `update` instead.
+So far I have only demonstrated open loop control, but next I'd like to explore introducing a control system as a dynamic element in the simulation itself, with trainable parameters to learn a dynamic control strategy (as a function of the physical state variable) so that the model could be implemented on real hardware. What I've demonstrated here is an offiline training loop that solves a particular scenario subject to specific initial conditions and parameters, but the dynamic control approach would enable an online optimizer to run on a physical system with a control policy learned offline, which could be used as an initial policy for RL. 
