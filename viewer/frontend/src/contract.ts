@@ -87,6 +87,24 @@ export function quaternionDrift(orientations: QuatWXYZ[]): number {
   return worst;
 }
 
+/** Largest |omega| over a run, used only to scale the arrow that draws it.
+ *
+ *  A loop rather than Math.max(...speeds). buildTimes above permits 200 000
+ *  samples, and the number of arguments a call can take is however many fit
+ *  on the JavaScript stack: about 124 000 in node and in a desktop browser,
+ *  and far fewer on a phone. The spread this replaces therefore worked on
+ *  every machine it was written on and threw "Maximum call stack size
+ *  exceeded" on a visitor's handset for an ordinary 15 000-sample run.
+ */
+export function maxAngularSpeed(angularVelocities: Vec3[]): number {
+  let worst = 0;
+  for (const w of angularVelocities) {
+    const magnitude = Math.hypot(w[0], w[1], w[2]);
+    if (magnitude > worst) worst = magnitude;
+  }
+  return worst;
+}
+
 /** Contract §4. The simulator emits N-1 states and state i is at times[i+1],
  *  so the correct pairing drops times[0]. The initial state is NOT invented. */
 export function alignTimes(times: ArrayLike<number>, stateCount: number): number[] {

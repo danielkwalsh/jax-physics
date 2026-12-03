@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignTimes, assertTrajectory, buildTimes, toVec3Array, validateVec3 } from "../src/contract";
+import { alignTimes, assertTrajectory, buildTimes, maxAngularSpeed, toVec3Array, validateVec3 } from "../src/contract";
 import { ContractError, type Trajectory, type Vec3 } from "../src/types";
 
 describe("buildTimes", () => {
@@ -94,5 +94,51 @@ describe("assertTrajectory", () => {
     expect(() =>
       assertTrajectory({ ...good, times: [0.1], positions: good.positions.slice(0, 1), velocities: good.velocities.slice(0, 1) }),
     ).toThrow(ContractError);
+  });
+});
+
+describe("maxAngularSpeed", () => {
+  it("takes the largest magnitude, not the largest component", () => {
+    const run = [[3, 4, 0], [5, 0, 0], [0, 0, 4.9]] as Vec3[];
+    expect(maxAngularSpeed(run)).toBeCloseTo(5, 12);
+  });
+
+  it("is zero for a run with no samples", () => {
+    expect(maxAngularSpeed([])).toBe(0);
+  });
+
+  it("survives the longest run buildTimes allows", () => {
+    // This is the regression. buildTimes caps a run at 200 000 samples, and
+    // Math.max(...speeds) cannot be given that many arguments: the ceiling is
+    // the JavaScript stack, which node and a desktop browser put at about
+    // 124 000 and a phone far lower. The spread this replaced threw
+    // "Maximum call stack size exceeded" on a visitor's handset for a run of
+    // only 15 000 samples, so the bug reached someone long before the
+    // contract's own limit would have reached a laptop.
+    const samples = 200_000;
+    const run = Array.from({ length: samples }, (_, i): Vec3 => [0, 0, i === 123_456 ? 7 : 1]);
+    expect(maxAngularSpeed(run)).toBeCloseTo(7, 12);
+  });
+
+  it("never passes the run to a function as arguments", () => {
+    // Pins the cause rather than the symptom. The test above only fails where
+    // the stack is small enough, so on a machine with a bigger one a spread
+    // could pass it by luck; this one fails wherever it is run.
+    const realMax = Math.max;
+    const realHypot = Math.hypot;
+    const guard = (name: string, real: typeof Math.max) =>
+      (...args: number[]) => {
+        if (args.length > 8) throw new Error(`Math.${name} was given ${args.length} arguments`);
+        return real(...args);
+      };
+    Math.max = guard("max", realMax);
+    Math.hypot = guard("hypot", realHypot);
+    try {
+      const run = Array.from({ length: 50_000 }, (): Vec3 => [1, 2, 2]);
+      expect(maxAngularSpeed(run)).toBeCloseTo(3, 12);
+    } finally {
+      Math.max = realMax;
+      Math.hypot = realHypot;
+    }
   });
 });

@@ -14,6 +14,7 @@ import ballTextureUrl from "../textures/red_and_yellow_RD.png";
 import type { Stage } from "../scene";
 import { button, el, rangeField, scalarField, speedField, vectorField } from "../dom";
 import { SphereOnnxBackend, type SphereRunRequest, type SphereRun } from "../backends/sphereOnnx";
+import { maxAngularSpeed } from "../contract";
 import { assertUnitQuaternion, slerp, toThreeOrder } from "../quaternion";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
@@ -614,10 +615,10 @@ export class SphereView {
     this.timeline.disabled = false;
   }
 
-  /** Accept a real trajectory once the student produces one. Unused today. */
+  /** Accept a real trajectory. displayRun calls this for every run. */
   setTrajectory(trajectory: SphereTrajectory | null): void {
     this.trajectory = trajectory;
-    this.omegaMax = trajectory ? Math.max(...trajectory.angularVelocities.map((w) => Math.hypot(...w))) : 0;
+    this.omegaMax = trajectory ? maxAngularSpeed(trajectory.angularVelocities) : 0;
   }
 
   /** Display-only pose lookup with SLERP between supplied samples.
